@@ -1,0 +1,312 @@
+/// Plays every game without a browser: random hands to find crashes, and simple bots to show each
+/// game can be played well, not just played.
+namespace arcade
+
+priv const SIZES: [(f32, f32); 3] = [(960.0f32, 720.0f32), (390.0f32, 780.0f32), (1920.0f32, 900.0f32)]
+
+priv fn table(k: Kind, seed: u32, w: f32, h: f32) -> State {
+    let s = State.new(k, seed)
+    s.c.g.css_w = w
+    s.c.g.css_h = h
+    s.fit()
+    s.start()
+    s
+}
+
+priv fn frame(mut s: State) {
+    s.step()
+    s.step()
+    s.fit()
+    s.c.g.begin()
+    s.games.draw(s.kind, mut s.c)
+    let room = s.c.g.bottom() - s.c.wave.level
+    s.c.wave.step(DT * 2.0, kit.clampf(room * 0.5, 0.12, 0.8))
+}
+
+/// Random hands for forty seconds at each size. Split by group so the four can run side by side.
+priv fn flail(group: str) {
+    for k in all() {
+        if info(k).group != group { continue }
+        let scored = false
+        let ended = false
+        for q in 0u64..3u64 {
+            let (w, h) = SIZES[q]
+            let s = table(k, 11u32 + q.to_u32() * 77u32, w, h)
+            let r = kit.Rng.new(5u32 + q.to_u32())
+            for n in 0u32..2400u32 {
+                if n % 9u32 == 0u32 { s.c.px = r.range(-1.0, 11.0); s.c.py = r.range(-1.0, 14.0) }
+                if n % 31u32 == 0u32 { s.c.kx = r.below(3u32).to_f32() - 1.0; s.c.by_key = r.below(2u32) == 0u32 }
+                let roll = r.below(16u32)
+                if roll == 0u32 { s.press() } else if roll == 1u32 { s.release() }
+                frame(mut s)
+                assert s.c.f.len() <= s.c.f.max
+                if s.c.score > 0u32 { scored = true }
+                if s.c.over { ended = true; if r.below(90u32) == 0u32 { s.start() } }
+            }
+        }
+        if !scored && !ended && k != .Tilt && k != .Sort { assert info(k).slug == "lively" }
+    }
+}
+
+test "random hands never crash Think games" { flail("Think") }
+test "random hands never crash One tap games" { flail("One tap") }
+test "random hands never crash Aim games" { flail("Aim") }
+test "random hands never crash Steer games" { flail("Steer") }
+
+test "every game has its own slug and says how to play" {
+    let list = all()
+    for i in 0..GAMES {
+        let a = info(list[i])
+        assert !a.hint.is_empty()
+        assert a.blurb.len() < 80u64
+        assert kind_of(a.slug) is .Some(_)
+        for j in 0..i { assert info(list[j]).slug != a.slug }
+    }
+}
+
+test "flutter: flapping at the right height clears twenty gates" {
+    let s = table(.Flutter, 3u32, 960.0, 720.0)
+    s.press()
+    for _ in 0u32..6000u32 {
+        let goal: f32 = 6.0
+        for i in 0..s.games.flutter.gates.len() { let g: Gate = s.games.flutter.gates[i]; if g.x > FL_X - 1.1 { goal = g.y; break } }
+        if s.games.flutter.y > goal + 0.45 && (s.games.flutter.v > 0.0 || s.games.flutter.v > -4.0 && s.games.flutter.y > goal + 1.4) { s.press(); s.release() }
+        frame(mut s)
+    }
+    assert s.c.score >= 20u32
+}
+
+test "flatline: jumping just before each spike keeps the heart alive" {
+    let s = table(.Flatline, 4u32, 960.0, 720.0)
+    s.press()
+    s.release()
+    for _ in 0u32..3600u32 {
+        let near: f32 = 99.0
+        for i in 0..s.games.flatline.spikes.len() { let p: Spike = s.games.flatline.spikes[i]; if p.x > FT_X { near = std.f32.min(near, p.x - FT_X) } }
+        let speed = 5.4 + std.f32.min(4.6, s.games.flatline.far * 0.012)
+        if !s.games.flatline.air && near < speed * 0.2 + 0.35 { s.press() }
+        if s.games.flatline.air && s.games.flatline.v > 0.0 { s.release() }
+        frame(mut s)
+    }
+    assert s.c.score >= 60u32
+}
+
+test "stretcher: standing under the lowest heart saves a dozen" {
+    let s = table(.Stretcher, 5u32, 960.0, 720.0)
+    for _ in 0u32..4200u32 {
+        let soon: f32 = 99.0
+        for i in 0..s.games.stretcher.jumpers.len() {
+            let j: Jumper = s.games.stretcher.jumpers[i]
+            // When and where it comes down.
+            let t = (0.0 - j.vy + std.f32.sqrt(j.vy * j.vy + 22.0 * std.f32.max(0.0, SR_Y - 0.4 - j.y))) / -11.0
+            let land = (std.f32.sqrt(j.vy * j.vy + 22.0 * std.f32.max(0.0, SR_Y - 0.4 - j.y)) - j.vy) / 11.0
+            if t < 99.0 && land < soon && j.x + j.vx * land < 8.6 { soon = land; s.c.px = j.x + j.vx * land }
+        }
+        frame(mut s)
+    }
+    assert s.games.stretcher.saved >= 12u32
+}
+
+test "plaque: following the ball clears bricks" {
+    let s = table(.Plaque, 6u32, 960.0, 720.0)
+    for n in 0u32..7200u32 {
+        s.c.px = s.games.plaque.x + 0.6 * std.f32.sin(n.to_f32() * 0.013)
+        if s.games.plaque.held { s.press(); s.release() }
+        frame(mut s)
+    }
+    assert s.c.score >= 250u32
+}
+
+test "leap: the right charge always reaches the next bone" {
+    let s = table(.Leap, 7u32, 960.0, 720.0)
+    frame(mut s)
+    let want: f32 = 0.0
+    for _ in 0u32..5400u32 {
+        let g = s.games.leap.at
+        if !s.games.leap.air && s.games.leap.load < 0.0 && !s.c.over {
+            // Try every charge on paper, then hold for the best one.
+            let next: Post = s.games.leap.posts[g + 1u64]
+            let miss: f32 = 99.0
+            for i in 0u32..=60u32 {
+                let p = i.to_f32() / 60.0
+                let vy = 5.6 + p * 4.4
+                let d = vy * vy + 40.0 * (next.y - s.games.leap.y)
+                if d < 0.0 { continue }
+                let x = s.games.leap.x + (1.6 + p * 6.6) * (vy + std.f32.sqrt(d)) / 20.0
+                if std.f32.abs(x - next.x) < miss { miss = std.f32.abs(x - next.x); want = p }
+            }
+            assert miss < 0.3
+            s.press()
+        }
+        if s.games.leap.load >= want { s.release() }
+        frame(mut s)
+    }
+    assert !s.c.over
+    assert s.c.score >= 40u32
+}
+
+test "platelet: there is always a pad within reach" {
+    let s = table(.Platelet, 8u32, 960.0, 720.0)
+    for _ in 0u32..6000u32 {
+        let y = s.games.platelet.y
+        let best: f32 = 999.0
+        for i in 0..s.games.platelet.pads.len() {
+            let p: Pad = s.games.platelet.pads[i]
+            if p.y > y + 0.3 && p.y < best || best > 900.0 { best = p.y; s.c.px = p.x }
+        }
+        // Rising: head for the highest pad this bounce can reach.
+        if s.games.platelet.vy < 0.0 {
+            let top = y - s.games.platelet.vy * s.games.platelet.vy / 40.0 + 0.8
+            let high: f32 = 999.0
+            for i in 0..s.games.platelet.pads.len() { let p: Pad = s.games.platelet.pads[i]; if p.y > top && p.y < high { high = p.y; s.c.px = p.x } }
+        }
+        frame(mut s)
+    }
+    assert s.c.score >= 60u32
+}
+
+test "face-off: a plain striker beats the machine at first" {
+    let s = table(.Faceoff, 9u32, 960.0, 720.0)
+    for n in 0u32..7200u32 {
+        let p: kit.Body = s.c.w.bodies[0]
+        let m: kit.Body = s.c.w.bodies[1]
+        if p.y < 7.2 || p.vy < -3.0 || s.games.faceoff.wait > 0.0 {
+            s.c.px = 5.0 + (p.x - 5.0) * 0.5
+            s.c.py = 11.4
+        } else if m.y < p.y + 0.5 {
+            // Never from in front: go round and get behind it.
+            s.c.px = p.x + (if m.x < p.x { -1.3f32 } else { 1.3f32 })
+            s.c.py = p.y + 1.4
+        } else {
+            // Aim at one corner of the goal, then the other.
+            let gx: f32 = if n / 400u32 % 2u32 == 0u32 { 3.9 } else { 6.1 }
+            let d = std.f32.hypot(p.x - gx, p.y - 1.0)
+            s.c.px = p.x + (p.x - gx) / d * 0.5
+            s.c.py = p.y + (p.y - 1.0) / d * 0.5
+        }
+        frame(mut s)
+    }
+    assert s.c.score >= 3u32
+}
+
+test "ambulance: feathering the gas gets over the first hills" {
+    let s = table(.Ambulance, 10u32, 960.0, 720.0)
+    for _ in 0u32..3600u32 {
+        s.c.kx = if s.games.ambulance.a < -0.75 { -1.0 } else if s.games.ambulance.a > 0.7 { 1.0 } else if s.games.ambulance.vx < 7.0 { 1.0 } else { 0.0 }
+        frame(mut s)
+    }
+    assert s.games.ambulance.far > 60.0
+}
+
+test "airlift: a careful pilot lands on the lit roof" {
+    let s = table(.Airlift, 12u32, 960.0, 720.0)
+    for _ in 0u32..5400u32 {
+        let g: Roof = s.games.airlift.roofs[s.games.airlift.goal]
+        let dx = g.x - s.games.airlift.x
+        let y = s.games.airlift.y
+        // Climb, cross, then sink gently.
+        let far = std.f32.abs(dx) > 0.7
+        let cruise = std.f32.min(4.6, g.y - 2.0)
+        let sink = if far { (cruise - y) * 1.6 } else { std.f32.min(1.9, 0.6 + (g.y - 0.6 - y) * 0.8) }
+        s.c.px = s.games.airlift.x + kit.clampf(dx * 1.4 - s.games.airlift.vx * 1.7, -2.0, 2.0)
+        if s.games.airlift.vy > sink { if !s.c.down { s.press() } } else if s.c.down { s.release() }
+        frame(mut s)
+    }
+    assert s.games.airlift.dropped >= 4u32
+}
+
+test "tilt: holes never seal the way to the vial" {
+    // Rolls down the middle of each gap: every shelf must leave room beside every hole.
+    let s = table(.Tilt, 13u32, 960.0, 720.0)
+    for level in 0u32..12u32 {
+        s.games.tilt.level = level
+        s.games.tilt.lay(mut s.c)
+        assert std.f32.hypot(s.games.tilt.gx - s.games.tilt.sx, s.games.tilt.gy - 11.5) > 5.0
+        for i in 0..s.games.tilt.holes.len() {
+            let (x, y) = s.games.tilt.holes[i]
+            assert x > 1.2 && x < 8.8 && y > 1.2 && y < 12.2
+        }
+    }
+}
+
+test "orbit: letting go when the next cell is dead ahead catches it" {
+    let s = table(.Orbit, 14u32, 960.0, 720.0)
+    frame(mut s)
+    for _ in 0u32..5400u32 {
+        if !s.games.orbit.free && !s.c.over {
+            let n: Node = s.games.orbit.nodes[s.games.orbit.at + 1u64]
+            let (sn, cs) = std.f32.sin_cos(s.games.orbit.a)
+            let vx = 0.0 - sn * s.games.orbit.dir
+            let vy = cs * s.games.orbit.dir
+            let dx = n.x - s.games.orbit.x
+            let dy = n.y - s.games.orbit.y
+            if dx * vx + dy * vy > 0.0 && std.f32.abs(dx * vy - dy * vx) < 0.35 { s.press(); s.release() }
+        }
+        frame(mut s)
+    }
+    assert !s.c.over
+    assert s.c.score >= 25u32
+}
+
+test "plughole: switching away from bones laps the drain" {
+    let s = table(.Drain, 15u32, 960.0, 720.0)
+    for _ in 0u32..4200u32 {
+        let near: f32 = 99.0
+        let lane: f32 = 0.0
+        for i in 0..s.games.drain.bits.len() { let b: Bit = s.games.drain.bits[i]; if b.bone && b.a > s.games.drain.a - 0.05 && b.a - s.games.drain.a < near { near = b.a - s.games.drain.a; lane = b.lane } }
+        if near < 0.75 && std.f32.abs(lane - s.games.drain.want) < 0.1 { s.press(); s.release() }
+        frame(mut s)
+    }
+    assert !s.c.over
+    assert s.c.score >= 60u32
+}
+
+test "heartbeat: tapping on the beat never slips" {
+    let s = table(.Heartbeat, 16u32, 960.0, 720.0)
+    for _ in 0u32..3600u32 {
+        if !s.games.heartbeat.beats.is_empty() && s.games.heartbeat.beats[0].r <= HB_R + 0.05 { s.press(); s.release() }
+        frame(mut s)
+    }
+    assert !s.c.over
+    assert s.c.score >= 90u32
+}
+
+test "swish: some throw reaches the ring from anywhere it starts" {
+    let s = table(.Swish, 17u32, 960.0, 720.0)
+    for n in 0u32..5400u32 {
+        if !s.games.swish.flying && !s.c.over && n % 4u32 == 0u32 {
+            // Aim so the ball falls through the ring on its way down.
+            let dx = s.games.swish.tx - s.games.swish.sx
+            let up = 10.9 - s.games.swish.ty + 1.5
+            let vy = std.f32.sqrt(30.0 * up)
+            let t = vy / 15.0 + std.f32.sqrt(2.0 * 1.5 / 15.0)
+            let vx = dx / t
+            let d = std.f32.hypot(vx, vy) / 4.9
+            if d > 3.4 { continue }
+            s.c.px = 5.0
+            s.c.py = 9.0
+            s.press()
+            s.c.px = 5.0 + vx / 4.9
+            s.c.py = 9.0 - vy / 4.9
+            s.release()
+        }
+        frame(mut s)
+    }
+    assert s.c.score >= 12u32
+}
+
+test "a sorted rack moves on to the next level" {
+    let s = table(.Sort, 18u32, 960.0, 720.0)
+    for i in 0..s.games.sort.tubes.len() { s.games.sort.tubes[i].clear() }
+    for k in 0u32..4u32 { if k < 3u32 { s.games.sort.tubes[0].push(1u32) } }
+    s.games.sort.tubes[1].push(1u32)
+    let (ax, ay) = s.games.sort.spot(1u64)
+    let (bx, by) = s.games.sort.spot(0u64)
+    s.c.px = ax; s.c.py = ay - 1.0
+    s.press(); s.release()
+    s.c.px = bx; s.c.py = by - 1.0
+    s.press(); s.release()
+    for _ in 0u32..240u32 { frame(mut s) }
+    assert s.c.score == 1u32
+    assert s.games.sort.level == 1u32
+}

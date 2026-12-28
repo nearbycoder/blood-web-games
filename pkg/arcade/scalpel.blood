@@ -1,0 +1,131 @@
+/// Scalpel: slice what flies up. Leave the viruses alone.
+namespace arcade
+
+@derive(Copy)
+priv struct Organ { x: f32, y: f32, vx: f32, vy: f32, a: f32, w: f32, r: f32, kind: u32, half: f32 }
+
+pub struct Scalpel {
+    priv organs: Vec<Organ>
+    priv trail: Vec<(f32, f32, f32)>
+    priv lx: f32, priv ly: f32
+    priv lives: u32
+    priv next: f32
+    priv wave: u32
+    priv combo: u32
+    priv combo_t: f32
+}
+
+pub fn Scalpel.new() -> Scalpel { Scalpel { organs: [], trail: [], lx: 0.0, ly: 0.0, lives: 3u32, next: 0.8, wave: 0u32, combo: 0u32, combo_t: 0.0 } }
+
+pub fn Scalpel.start(mut s: Scalpel, mut c: Ctx) {
+    c.open(kit.SCENE_STEEL, 13.0)
+    s.organs.clear()
+    s.trail.clear()
+    s.lives = 3u32
+    s.next = 0.8
+    s.wave = 0u32
+    s.combo = 0u32
+}
+
+pub fn Scalpel.press(mut s: Scalpel, mut c: Ctx) { s.lx = c.px; s.ly = c.py }
+
+pub fn Scalpel.step(mut s: Scalpel, mut c: Ctx) {
+    c.flow()
+    let i: u64 = 0u64
+    while i < s.trail.len() { s.trail[i].2 -= DT * 5.0; if s.trail[i].2 <= 0.0 { shift(mut s.trail) } else { i += 1u64 } }
+    s.combo_t -= DT
+    if s.combo_t < 0.0 && s.combo > 0u32 {
+        if s.combo > 2u32 { c.score += s.combo * 2u32; c.ping(s.combo + 4u32) }
+        s.combo = 0u32
+    }
+    if !c.over {
+        s.next -= DT
+        if s.next <= 0.0 {
+            s.wave += 1u32
+            s.next = std.f32.max(0.8, 1.9 - s.wave.to_f32() * 0.025)
+            let n = 1u32 + c.rng.below(std.num.min(4u32, 1u32 + s.wave / 4u32))
+            for _ in 0u32..n {
+                let x = c.rng.range(1.4, 8.6)
+                let roll = c.rng.below(10u32)
+                let kind = if roll == 0u32 { 4u32 } else if s.wave > 3u32 && roll < 3u32 { 5u32 } else { roll % 4u32 }
+                s.organs.push(Organ { x, y: 13.4 + c.rng.range(0.0, 1.2), vx: (5.0 - x) * c.rng.range(0.1, 0.45), vy: 0.0 - c.rng.range(14.6, 17.2), a: c.rng.range(0.0, 6.0), w: c.rng.range(-3.0, 3.0), r: if kind == 4u32 { 0.42 } else { 0.72 }, kind, half: 0.0 })
+            }
+            c.sfx.play(kit.SFX_DRIP, 0.3, 0.7)
+        }
+    }
+    let moved = std.f32.hypot(c.px - s.lx, c.py - s.ly)
+    if c.down && moved > 0.02 { s.trail.push((c.px, c.py, 1.0)) }
+    let k: u64 = 0u64
+    while k < s.organs.len() {
+        s.organs[k].vy += 13.0 * DT
+        let o: Organ = s.organs[k]
+        s.organs[k].x += o.vx * DT
+        s.organs[k].y += o.vy * DT
+        s.organs[k].a += o.w * DT
+        if !c.over && c.down && moved > 0.04 && o.half == 0.0 && seg_dist(o.x, o.y, s.lx, s.ly, c.px, c.py) < o.r {
+            if o.kind == 5u32 {
+                c.splash(o.x, o.y, 1.5, 1.0)
+                c.shake = 0.35
+                s.lives = 0u32
+                cut(mut s.organs, k)
+                c.lose("You cut a virus open")
+                continue
+            }
+            let dir = std.f32.atan2(c.py - s.ly, c.px - s.lx)
+            let (sn, cs) = std.f32.sin_cos(dir)
+            s.combo += 1u32
+            s.combo_t = 0.3
+            c.score += if o.kind == 4u32 { 10u32 } else { 1u32 }
+            c.f.burst(mut c.rng, o.x, o.y, o.r * 0.8, 30u32, cs * 4.0, sn * 4.0 - 1.0, 5.5, if o.kind == 1u32 || o.kind == 4u32 { 1.0 } else { 0.0 }, 2.2)
+            c.sfx.play(kit.SFX_SPLAT, 0.8, c.rng.range(1.0, 1.4))
+            c.shake = 0.05
+            s.organs[k].half = 1.0
+            s.organs[k].a = dir
+            s.organs[k].vx = o.vx - sn * -2.2
+            s.organs[k].vy = o.vy * 0.4 + cs * -2.2
+            s.organs.push(Organ { half: -1.0, a: dir, vx: o.vx - sn * 2.2, vy: o.vy * 0.4 + cs * 2.2, ..o })
+        }
+        if o.y > 14.2 && o.vy > 0.0 {
+            if o.half == 0.0 && o.kind != 5u32 && o.kind != 4u32 && !c.over {
+                s.lives -= 1u32
+                c.wave.kick(o.x, 8.0)
+                c.sfx.play(kit.SFX_THUD, 0.7, 0.7)
+                if s.lives == 0u32 { c.lose("Three got away") }
+            }
+            cut(mut s.organs, k)
+        } else { k += 1u64 }
+    }
+    s.lx = c.px
+    s.ly = c.py
+}
+
+priv fn organ(mut g: kit.Gfx, o: Organ) {
+    let r = o.r
+    if o.half != 0.0 {
+        // A half is a flat slab of flesh with a bright cut face.
+        let (sn, cs) = std.f32.sin_cos(o.a)
+        let ox = sn * o.half * r * 0.3
+        let oy = 0.0 - cs * o.half * r * 0.3
+        g.block(o.x + ox, o.y + oy, r, r * 0.42, o.a, r * 0.4, 0.0, if o.kind == 1u32 || o.kind == 4u32 { gold() } else { kit.hex(0xc91226u32) }, deep())
+        g.block(o.x + ox * 0.1, o.y + oy * 0.1, r * 0.9, r * 0.13, o.a, r * 0.1, 0.0, kit.hex(0xf4a3a8u32), kit.hex(0xc9505bu32))
+        return
+    }
+    if o.kind == 0u32 { red_cell(mut g, o.x, o.y, r, o.a) }
+    else if o.kind == 1u32 || o.kind == 4u32 { plasma(mut g, o.x, o.y, r) }
+    else if o.kind == 2u32 { white_cell(mut g, o.x, o.y, r, o.a) }
+    else if o.kind == 3u32 { g.drop(o.x, o.y, r * 1.15, r * 0.75, o.a, kit.hex(0xa52a3au32), deep()) }
+    else { germ(mut g, o.x, o.y, r * 0.85, o.a) }
+}
+
+pub fn Scalpel.draw(s: Scalpel, mut c: Ctx) {
+    c.pool(12.7)
+    c.lives(s.lives, 3u32)
+    for i in 0..s.organs.len() { organ(mut c.g, s.organs[i]) }
+    c.g.fluid(c.f)
+    c.g.over_liquid()
+    for i in 1u64..(if s.trail.is_empty() { 1u64 } else { s.trail.len() }) {
+        let (ax, ay, k) = s.trail[i - 1u64]
+        let (bx, by, _) = s.trail[i]
+        c.g.line(ax, ay, bx, by, 0.10 * k, kit.hex(0xffffffu32).fade(0.95))
+    }
+}

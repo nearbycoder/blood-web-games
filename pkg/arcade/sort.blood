@@ -1,0 +1,190 @@
+/// Lab Sort: pour between test tubes until each holds one colour.
+namespace arcade
+
+priv const ST_CAP: u64 = 4u64
+
+pub struct Sort {
+    /// Colours from the bottom up, 1-based; every tube is a run of up to four.
+    priv tubes: Vec<Vec<u32>>
+    priv pick: i64
+    priv level: u32
+    priv from: u64, priv to: u64
+    priv moving: u32
+    priv hue: u32
+    priv t: f32
+    priv won: f32
+    priv lift: f32
+}
+
+pub fn Sort.new() -> Sort { Sort { tubes: [], pick: -1i64, level: 0u32, from: 0u64, to: 0u64, moving: 0u32, hue: 0u32, t: 0.0, won: 0.0, lift: 0.0 } }
+
+priv fn st_colour(k: u32) -> (kit.Rgba, kit.Rgba) {
+    if k == 1u32 { (kit.hex(0xc91226u32), deep()) }
+    else if k == 2u32 { (gold(), gold_dark()) }
+    else if k == 3u32 { (vein(), vein_dark()) }
+    else if k == 4u32 { (kit.hex(0xe88fa5u32), kit.hex(0xa33a5cu32)) }
+    else if k == 5u32 { (germ_skin(), germ_dark()) }
+    else if k == 6u32 { (kit.hex(0x7fae52u32), kit.hex(0x3f6424u32)) }
+    else { (kit.hex(0x3d1418u32), kit.hex(0x1c0407u32)) }
+}
+
+priv fn Sort.deal(mut s: Sort, mut c: Ctx) {
+    let colours = std.num.min(7u32, 3u32 + s.level / 2u32 + (if s.level > 0u32 { 1u32 } else { 0u32 }))
+    let all: Vec<u32> = []
+    for k in 1u32..=colours { for _ in 0u32..4u32 { all.push(k) } }
+    let n = all.len()
+    for i in 0..n {
+        let j = i + c.rng.below((n - i).to_u32()).to_u64()
+        let a: u32 = all[i]
+        let b: u32 = all[j]
+        all[i] = b
+        all[j] = a
+    }
+    s.tubes.clear()
+    for k in 0u64..colours.to_u64() {
+        let tube: Vec<u32> = []
+        for i in 0u64..ST_CAP { tube.push(all[k * ST_CAP + i]) }
+        s.tubes.push(move tube)
+    }
+    for _ in 0u32..2u32 { let e: Vec<u32> = []; s.tubes.push(move e) }
+    s.pick = -1i64
+    s.moving = 0u32
+    s.won = 0.0
+}
+
+pub fn Sort.start(mut s: Sort, mut c: Ctx) {
+    c.open(kit.SCENE_STEEL, 15.0)
+    s.level = 0u32
+    s.deal(mut c)
+}
+
+/// Centre of a tube's base.
+pub fn Sort.spot(s: Sort, i: u64) -> (f32, f32) {
+    let n = s.tubes.len()
+    let top = (n + 1u64) / 2u64
+    let row = if i < top { 0u64 } else { 1u64 }
+    let count = if row == 0u64 { top } else { n - top }
+    let k = if row == 0u64 { i } else { i - top }
+    (5.0 + (k.to_f32() - (count.to_f32() - 1.0) * 0.5) * 1.95, if row == 0u64 { 6.0 } else { 11.6 })
+}
+
+priv fn Sort.can(s: Sort, a: u64, b: u64) -> bool {
+    let na = s.tubes[a].len()
+    let nb = s.tubes[b].len()
+    if a == b || na == 0u64 || nb >= ST_CAP { return false }
+    nb == 0u64 || s.tubes[a][na - 1u64] == s.tubes[b][nb - 1u64]
+}
+
+priv fn Sort.pure(s: Sort, i: u64) -> bool {
+    let n = s.tubes[i].len()
+    if n == 0u64 { return true }
+    if n < ST_CAP { return false }
+    for k in 1u64..n { if s.tubes[i][k] != s.tubes[i][0] { return false } }
+    true
+}
+
+pub fn Sort.press(mut s: Sort, mut c: Ctx) {
+    if c.over || s.moving > 0u32 || s.won > 0.0 { return }
+    let hit: i64 = -1i64
+    for i in 0..s.tubes.len() {
+        let (x, y) = s.spot(i)
+        if std.f32.abs(c.px - x) < 0.97 && c.py < y + 0.6 && c.py > y - 4.4 { hit = i.to_i64() }
+    }
+    if hit < 0i64 { s.pick = -1i64; return }
+    if s.pick < 0i64 {
+        if s.tubes[hit.to_u64()].len() > 0u64 { s.pick = hit; s.lift = 0.0; c.sfx.play(kit.SFX_CLINK, 0.3, 1.3) }
+        return
+    }
+    let a = s.pick.to_u64()
+    let b = hit.to_u64()
+    if !s.can(a, b) {
+        s.pick = if a == b || s.tubes[b].len() == 0u64 { -1i64 } else { hit }
+        s.lift = 0.0
+        c.sfx.play(kit.SFX_THUD, 0.35, 1.5)
+        return
+    }
+    // Everything of the top colour goes, as far as it fits.
+    let na = s.tubes[a].len()
+    let hue = s.tubes[a][na - 1u64]
+    let run: u64 = 0u64
+    while run < na && s.tubes[a][na - 1u64 - run] == hue { run += 1u64 }
+    s.moving = std.num.min(run, ST_CAP - s.tubes[b].len()).to_u32()
+    s.hue = hue
+    s.from = a
+    s.to = b
+    s.t = 0.0
+}
+
+pub fn Sort.step(mut s: Sort, mut c: Ctx) {
+    c.flow()
+    s.lift = kit.ease(s.lift, if s.pick >= 0i64 { 1.0 } else { 0.0 }, 14.0, DT)
+    if s.won > 0.0 {
+        s.won -= DT
+        if s.won <= 0.0 { s.level += 1u32; s.deal(mut c) }
+        return
+    }
+    if s.moving == 0u32 { return }
+    s.t += DT * 6.0
+    if s.t < 1.0 { return }
+    s.t = 0.0
+    let n = s.tubes[s.from].len()
+    s.tubes[s.from].truncate(n - 1u64)
+    let hue = s.hue
+    s.tubes[s.to].push(hue)
+    s.moving -= 1u32
+    c.sfx.play(kit.SFX_DRIP, 0.4, 0.8 + 0.12 * s.tubes[s.to].len().to_f32())
+    if s.moving > 0u32 { return }
+    s.pick = -1i64
+    let (x, y) = s.spot(s.to)
+    if s.tubes[s.to].len() == ST_CAP && s.pure(s.to) { c.splash(x, y - 3.9, 0.5, 1.0); c.ping(9u32) }
+    let clean = true
+    let stuck = true
+    for i in 0..s.tubes.len() {
+        if !s.pure(i) { clean = false }
+        for j in 0..s.tubes.len() { if s.can(i, j) { stuck = false } }
+    }
+    if clean {
+        c.score = s.level + 1u32
+        s.won = 1.6
+        for i in 0..s.tubes.len() { let (tx, ty) = s.spot(i); if s.tubes[i].len() > 0u64 { c.splash(tx, ty - 3.8, 0.7, 0.0) } }
+        c.ping(13u32)
+    } else if stuck { c.lose("No pours left") }
+}
+
+pub fn Sort.draw(s: Sort, mut c: Ctx) {
+    c.pool(12.8)
+    for i in 0..s.tubes.len() {
+        let (x, y0) = s.spot(i)
+        let up = if i.to_i64() == s.pick { s.lift * 0.45 } else { 0.0 }
+        let y = y0 - up
+        c.g.glow(x, y0 + 0.1, 1.0, ink().fade(0.25))
+        let n = s.tubes[i].len()
+        for k in 0..n {
+            let part: f32 = 1.0
+            if s.moving > 0u32 && i == s.from && k + 1u64 == n { part = 1.0 - s.t }
+            let (fill, dark) = st_colour(s.tubes[i][k])
+            let base = y - 0.1 - k.to_f32() * 0.86
+            c.g.block(x, base - 0.43 * part, 0.56, 0.44 * part, 0.0, if k == 0u64 { 0.42 } else { 0.06 }, 0.0, fill, dark.fade(0.55))
+            if k == 0u64 && n > 1u64 { c.g.block(x, base - 0.66 * part, 0.56, 0.22 * part, 0.0, 0.02, 0.0, fill, dark.fade(0.0)) }
+            c.g.block(x - 0.3, base - 0.43 * part, 0.07, 0.3 * part, 0.0, 0.07, 0.0, kit.hex(0xffffffu32).fade(0.35), fill.fade(0.0))
+        }
+        if s.moving > 0u32 && i == s.to {
+            let (fill, dark) = st_colour(s.hue)
+            let base = y - 0.1 - n.to_f32() * 0.86
+            c.g.block(x, base - 0.43 * s.t, 0.56, 0.44 * s.t, 0.0, if n == 0u64 { 0.3 } else { 0.06 }, 0.0, fill, dark.fade(0.55))
+            // The stream arcs over from the lifted tube.
+            let (fx, fy) = s.spot(s.from)
+            let top = std.f32.min(fy, y0) - 4.9
+            for q in 0u32..18u32 {
+                let t = q.to_f32() / 17.0
+                let sx = kit.mix(fx, x, std.f32.min(1.0, t * 2.0))
+                let sy = if t < 0.5 { kit.mix(fy - 4.3, top, std.f32.sin(t * std.f32.PI)) } else { kit.mix(top, base, (t - 0.5) * 2.0) }
+                c.g.drop(sx, sy, 0.13, 0.17, 0.0, fill, dark)
+            }
+        }
+        c.g.glass(x, y - 1.85, 0.68, 2.05, 0.0, 0.62)
+        c.g.block(x, y - 3.92, 0.8, 0.1, 0.0, 0.1, 0.0, bone(), bone_shade())
+        if n == ST_CAP && s.pure(i) && s.moving == 0u32 { c.g.block(x, y - 4.12, 0.5, 0.2, 0.0, 0.1, 0.0, blood(), deep()) }
+    }
+    c.g.fluid(c.f)
+}

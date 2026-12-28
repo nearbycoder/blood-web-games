@@ -1,0 +1,142 @@
+/// Needle: fill the spinning clot with needles without hitting one that is already in.
+namespace arcade
+
+pub struct Needle {
+    priv pins: Vec<f32>
+    priv gems: Vec<f32>
+    priv a: f32
+    priv spin: f32
+    priv need: u32
+    priv level: u32
+    priv fly: f32
+    priv pop: f32
+    priv jolt: f32
+}
+
+priv const ND_Y: f32 = 5.0
+priv const ND_R: f32 = 1.75
+
+pub fn Needle.new() -> Needle { Needle { pins: [], gems: [], a: 0.0, spin: 2.0, need: 6u32, level: 0u32, fly: 0.0, pop: 0.0, jolt: 0.0 } }
+
+priv fn Needle.lay(mut s: Needle, mut c: Ctx) {
+    s.pins.clear()
+    s.gems.clear()
+    s.need = 5u32 + std.num.min(6u32, s.level)
+    let n = std.num.min(4u32, s.level / 2u32)
+    let turn = c.rng.range(0.0, 6.0)
+    for i in 0u32..n { s.pins.push(turn + i.to_f32() / n.to_f32() * std.f32.TAU) }
+    for _ in 0u32..(1u32 + c.rng.below(2u32)) { s.gems.push(c.rng.range(0.0, std.f32.TAU)) }
+    s.fly = 0.0
+    s.pop = 0.0
+}
+
+pub fn Needle.start(mut s: Needle, mut c: Ctx) {
+    c.open(kit.SCENE_TILES, 16.0)
+    s.level = 0u32
+    s.a = 0.0
+    s.lay(mut c)
+}
+
+pub fn Needle.press(mut s: Needle, mut c: Ctx) {
+    if c.over || s.fly > 0.0 || s.pop > 0.0 || s.need == 0u32 { return }
+    s.fly = 0.001
+    c.sfx.play(kit.SFX_DRIP, 0.35, 1.6)
+}
+
+priv fn turn_gap(a: f32, b: f32) -> f32 {
+    let d = (a - b) % std.f32.TAU
+    if d < 0.0 { d += std.f32.TAU }
+    std.f32.min(d, std.f32.TAU - d)
+}
+
+pub fn Needle.step(mut s: Needle, mut c: Ctx) {
+    c.w.step(DT)
+    c.flow()
+    s.jolt = kit.ease(s.jolt, 0.0, 12.0, DT)
+    let base = 1.7 + std.f32.min(1.6, s.level.to_f32() * 0.16)
+    // From the third clot on, the spin changes its mind.
+    let sway = if s.level < 2u32 { 1.0 } else { std.f32.sin(c.t * (0.7 + s.level.to_f32() * 0.05)) * 1.35 + 0.35 }
+    s.a += base * sway * DT * (if s.level % 2u32 == 0u32 { 1.0 } else { -1.0 })
+    if s.pop > 0.0 {
+        s.pop -= DT
+        if s.pop <= 0.0 { s.level += 1u32; s.lay(mut c) }
+        return
+    }
+    if c.over || s.fly <= 0.0 { return }
+    s.fly += DT * 9.0
+    if s.fly < 1.0 { return }
+    s.fly = 0.0
+    // It lands at the bottom of the clot, which is a quarter turn in this frame.
+    let at = std.f32.HALF_PI - s.a
+    for i in 0..s.pins.len() {
+        if turn_gap(s.pins[i], at) < 0.2 {
+            let _ = c.w.add(kit.Body { tag: 1u32, vx: 3.5, vy: -4.0, w: 14.0, a: 1.57, ..kit.Body.block(5.0, ND_Y + ND_R + 1.0, 0.75, 0.06, 1.0) })
+            c.sfx.play(kit.SFX_CLINK, 1.0, 0.6)
+            c.shake = 0.25
+            c.lose("Hit a needle")
+            return
+        }
+    }
+    s.pins.push(at)
+    s.need -= 1u32
+    s.jolt = 0.22
+    c.score += 1u32
+    c.f.burst(mut c.rng, 5.0, ND_Y + ND_R, 0.15, 14u32, 0.0, 4.0, 4.5, 0.0, 1.4)
+    c.sfx.play(kit.SFX_SPLAT, 0.55, 1.5)
+    let g: u64 = 0u64
+    while g < s.gems.len() {
+        if turn_gap(s.gems[g], at) < 0.24 { c.score += 5u32; c.splash(5.0, ND_Y + ND_R + 0.3, 0.4, 1.0); c.ping(10u32); cut(mut s.gems, g) } else { g += 1u64 }
+    }
+    if s.need == 0u32 {
+        s.pop = 1.1
+        c.score += 5u32
+        for i in 0..s.pins.len() {
+            let (sn, cs) = std.f32.sin_cos(s.pins[i] + s.a)
+            let _ = c.w.add(kit.Body { tag: 1u32, a: s.pins[i] + s.a, vx: cs * 7.0, vy: sn * 7.0 - 4.0, w: 5.0, ..kit.Body.block(5.0 + cs * 2.4, ND_Y + sn * 2.4, 0.75, 0.05, 1.0) })
+        }
+        for _ in 0u32..4u32 { c.splash(5.0 + c.rng.range(-0.9, 0.9), ND_Y + c.rng.range(-0.9, 0.9), 1.4, 0.0) }
+        c.shake = 0.2
+    }
+}
+
+priv fn syringe_pin(mut g: kit.Gfx, x: f32, y: f32, a: f32) {
+    let (sn, cs) = std.f32.sin_cos(a)
+    g.line(x, y, x + cs * 0.95, y + sn * 0.95, 0.045, steel())
+    g.block(x + cs * 1.2, y + sn * 1.2, 0.34, 0.13, a, 0.08, 0.0, bone(), bone_shade())
+    g.block(x + cs * 1.2, y + sn * 1.2, 0.2, 0.07, a, 0.05, 0.0, kit.hex(0xc91226u32), deep())
+}
+
+pub fn Needle.draw(s: Needle, mut c: Ctx) {
+    c.pool(12.7)
+    let y = ND_Y - s.jolt
+    for i in 0..c.w.bodies.len() {
+        let b: kit.Body = c.w.bodies[i]
+        if b.alive && b.y < 15.0 { let (sn, cs) = std.f32.sin_cos(b.a); syringe_pin(mut c.g, b.x - cs * 0.7, b.y - sn * 0.7, b.a) }
+    }
+    if s.pop <= 0.0 {
+        for i in 0..s.pins.len() {
+            let (sn, cs) = std.f32.sin_cos(s.pins[i] + s.a)
+            syringe_pin(mut c.g, 5.0 + cs * (ND_R - 0.4), y + sn * (ND_R - 0.4), s.pins[i] + s.a)
+        }
+        for i in 0..s.gems.len() {
+            let (sn, cs) = std.f32.sin_cos(s.gems[i] + s.a)
+            plasma(mut c.g, 5.0 + cs * (ND_R + 0.25), y + sn * (ND_R + 0.25), 0.24)
+        }
+        // The clot is liquid with a lumpy rim, so you can see it turn.
+        for i in 0u32..14u32 {
+            let (sn, cs) = std.f32.sin_cos(s.a + i.to_f32() * 0.4488)
+            let d = ND_R * 0.8 + 0.09 * std.f32.sin(i.to_f32() * 2.1)
+            c.g.blob(5.0 + cs * d, y + sn * d, 0.72, 0.0)
+            c.g.blob(5.0 + cs * d * 0.5, y + sn * d * 0.5, 0.9, 0.0)
+        }
+        c.g.blob(5.0, y, 1.2, 0.0)
+    }
+    c.g.fluid(c.f)
+    c.g.over_liquid()
+    if s.pop <= 0.0 && !c.over {
+        let (sn, cs) = std.f32.sin_cos(s.a)
+        eyes(mut c.g, 5.0 + cs * 0.3, y + sn * 0.3, 0.2, 0.0, 0.6)
+    }
+    if s.need > 0u32 && !c.over { syringe_pin(mut c.g, 5.0, kit.mix(10.4, ND_Y + ND_R - 0.4, s.fly), 1.5708) }
+    for i in 0u32..s.need { c.g.line(0.7, 11.6 - i.to_f32() * 0.4, 1.4, 11.6 - i.to_f32() * 0.4, 0.09, if i + 1u32 == s.need { blood() } else { ink().fade(0.6) }) }
+}

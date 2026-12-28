@@ -1,0 +1,159 @@
+/// Putt: mini golf seen from above. Strokes are shared across holes; sinking one earns some back.
+namespace arcade
+
+pub struct Putt {
+    priv level: u32
+    priv strokes: u32
+    priv hx: f32, priv hy: f32
+    priv sx: f32, priv sy: f32
+    priv ax: f32, priv ay: f32
+    priv aim: bool
+    priv used: u32
+    priv sink: f32
+    priv spin: bool
+    priv walls: u64
+}
+
+const PT_BALL: u64 = 4u64
+
+pub fn Putt.new() -> Putt { Putt { level: 0u32, strokes: 10u32, hx: 5.0, hy: 3.0, sx: 5.0, sy: 10.5, ax: 0.0, ay: 0.0, aim: false, used: 0u32, sink: 0.0, spin: false, walls: 0u64 } }
+
+priv fn pt_wall(mut c: Ctx, ax: f32, ay: f32, bx: f32, by: f32) { let _ = c.w.add(kit.Body { bounce: 0.75, mu: 0.05, ..kit.Body.wall(ax, ay, bx, by, 0.17) }) }
+
+priv fn Putt.lay(mut s: Putt, mut c: Ctx) {
+    c.w.clear()
+    let side = kit.Body { bounce: 0.75, mu: 0.05, ..kit.Body.block(0.1, 6.6, 0.3, 6.0, 0.0) }
+    let _ = c.w.add(side)
+    let _ = c.w.add(kit.Body { x: 9.9, ..side })
+    let _ = c.w.add(kit.Body { bounce: 0.75, mu: 0.05, ..kit.Body.block(5.0, 0.9, 5.2, 0.3, 0.0) })
+    let _ = c.w.add(kit.Body { bounce: 0.75, mu: 0.05, ..kit.Body.block(5.0, 12.3, 5.2, 0.3, 0.0) })
+    s.spin = false
+    let n = s.level % 9u32
+    let (sx, sy, hx, hy) = if n == 0u32 { (5.0f32, 10.8f32, 5.0f32, 3.4f32) }
+        else if n == 1u32 { (2.2f32, 10.8f32, 7.8f32, 3.0f32) }
+        else if n == 2u32 { (5.0f32, 11.0f32, 5.0f32, 2.6f32) }
+        else if n == 3u32 { (1.8f32, 10.9f32, 1.8f32, 2.6f32) }
+        else if n == 4u32 { (5.0f32, 11.0f32, 5.0f32, 2.4f32) }
+        else if n == 5u32 { (8.2f32, 11.0f32, 2.0f32, 6.0f32) }
+        else if n == 6u32 { (1.9f32, 6.6f32, 8.1f32, 6.6f32) }
+        else if n == 7u32 { (5.0f32, 11.0f32, 5.0f32, 5.4f32) }
+        else { (2.0f32, 11.0f32, 8.2f32, 2.4f32) }
+    s.sx = sx; s.sy = sy; s.hx = hx; s.hy = hy
+    let ball = c.w.add(kit.Body { tag: 1u32, bounce: 0.75, mu: 0.05, drag: 0.9, ..kit.Body.circle(sx, sy, 0.28, 1.0) })
+    let _ = ball
+    if n == 1u32 { pt_wall(mut c, 0.4, 7.0, 6.2, 7.0) }
+    else if n == 2u32 { pt_wall(mut c, 3.0, 6.4, 7.0, 6.4) }
+    else if n == 3u32 { pt_wall(mut c, 0.4, 8.6, 6.8, 8.6); pt_wall(mut c, 0.4, 4.8, 6.8, 4.8) }
+    else if n == 4u32 { s.spin = true; let _ = c.w.add(kit.Body { bounce: 0.6, mu: 0.05, ..kit.Body.block(5.0, 6.6, 2.4, 0.18, 0.0) }) }
+    else if n == 5u32 { pt_wall(mut c, 6.4, 5.0, 6.4, 12.0); pt_wall(mut c, 0.4, 8.0, 3.8, 8.0) }
+    else if n == 6u32 { for k in 0u32..3u32 { let _ = c.w.add(kit.Body { bounce: 0.9, ..kit.Body.circle(5.0, 4.3 + k.to_f32() * 2.3, 0.72, 0.0) }) } }
+    else if n == 7u32 { pt_wall(mut c, 3.2, 7.4, 6.8, 7.4); pt_wall(mut c, 3.2, 7.4, 3.2, 3.6); pt_wall(mut c, 6.8, 7.4, 6.8, 3.6) }
+    else if n == 8u32 {
+        s.spin = true
+        let _ = c.w.add(kit.Body { bounce: 0.6, mu: 0.05, ..kit.Body.block(5.0, 6.6, 1.8, 0.18, 0.0) })
+        pt_wall(mut c, 0.4, 8.8, 3.4, 8.8); pt_wall(mut c, 6.6, 4.4, 9.6, 4.4)
+    }
+    s.used = 0u32
+    s.sink = 0.0
+    s.aim = false
+}
+
+pub fn Putt.start(mut s: Putt, mut c: Ctx) {
+    c.open(kit.SCENE_STEEL, 0.0)
+    s.level = 0u32
+    s.strokes = 10u32
+    s.lay(mut c)
+}
+
+pub fn Putt.press(mut s: Putt, mut c: Ctx) {
+    s.ax = c.px
+    s.ay = c.py
+    s.aim = !c.over && s.sink <= 0.0 && s.strokes > 0u32 && c.w.bodies[PT_BALL].speed() < 0.05
+}
+
+priv fn Putt.pull(s: Putt, c: Ctx) -> (f32, f32) {
+    let dx = s.ax - c.px
+    let dy = s.ay - c.py
+    let d = std.f32.hypot(dx, dy)
+    if d < 0.12 { return (0.0, 0.0) }
+    let v = std.f32.min(d, 3.4) * 4.6
+    (dx / d * v, dy / d * v)
+}
+
+pub fn Putt.release(mut s: Putt, mut c: Ctx) {
+    if !s.aim { return }
+    s.aim = false
+    let (vx, vy) = s.pull(c)
+    if std.f32.hypot(vx, vy) < 0.8 { return }
+    c.w.bodies[PT_BALL].vx = vx
+    c.w.bodies[PT_BALL].vy = vy
+    s.strokes -= 1u32
+    s.used += 1u32
+    c.sfx.play(kit.SFX_THUD, 0.6, 1.8)
+}
+
+pub fn Putt.step(mut s: Putt, mut c: Ctx) {
+    if s.spin { c.w.bodies[5].w = 1.3; c.w.bodies[5].x = 5.0; c.w.bodies[5].y = 6.6 }
+    c.w.step(DT)
+    c.flow()
+    for i in 0..c.f.len() { c.f.vx[i] *= 0.985; c.f.vy[i] *= 0.985 }
+    if s.sink > 0.0 {
+        s.sink -= DT
+        if s.sink <= 0.0 { s.level += 1u32; s.lay(mut c) }
+        return
+    }
+    let b: kit.Body = c.w.bodies[PT_BALL]
+    let v = b.speed()
+    if b.hit > 0.4 { c.sfx.play(kit.SFX_THUD, std.f32.min(0.5, b.hit * 0.15), 2.0) }
+    // Felt: a steady drag on top of the air, so the ball truly stops.
+    let k = std.f32.max(0.0, v - 1.5 * DT) / std.f32.max(0.001, v)
+    c.w.bodies[PT_BALL].vx = b.vx * k
+    c.w.bodies[PT_BALL].vy = b.vy * k
+    let dx = s.hx - b.x
+    let dy = s.hy - b.y
+    let d = std.f32.hypot(dx, dy)
+    if d < 0.62 { c.w.bodies[PT_BALL].vx += dx * 26.0 * DT; c.w.bodies[PT_BALL].vy += dy * 26.0 * DT }
+    if d < 0.3 && v < 7.5 {
+        s.sink = 1.5
+        let bonus = if s.used == 1u32 { 3u32 } else if s.used == 2u32 { 2u32 } else { 1u32 }
+        c.score += bonus * 10u32
+        s.strokes = std.num.min(14u32, s.strokes + 1u32 + bonus)
+        c.w.kill(PT_BALL)
+        c.splash(s.hx, s.hy, if s.used == 1u32 { 1.4 } else { 0.8 }, if s.used == 1u32 { 1.0 } else { 0.0 })
+        c.ping(4u32 * bonus)
+        return
+    }
+    if s.strokes == 0u32 && v < 0.03 { c.lose("Out of strokes") }
+}
+
+pub fn Putt.draw(s: Putt, mut c: Ctx) {
+    c.pool(12.95)
+    // Felt green would be wrong here, so the course is flesh.
+    c.g.block(5.0, 6.6, 5.0, 5.85, 0.0, 0.4, 0.0, kit.hex(0xf0aaa2u32), kit.hex(0xd9857eu32))
+    for i in 0u32..6u32 { if i % 2u32 == 0u32 { c.g.block(5.0, 1.95 + i.to_f32() * 1.86, 4.7, 0.93, 0.0, 0.0, 0.0, kit.hex(0xe79a92u32).fade(0.5), kit.hex(0xe79a92u32).fade(0.0)) } }
+    c.g.disc(s.hx, s.hy, 0.47, bone_shade())
+    c.g.disc(s.hx, s.hy + 0.03, 0.41, ink())
+    for i in 0..c.w.bodies.len() {
+        let b: kit.Body = c.w.bodies[i]
+        if !b.alive || b.tag == 1u32 { continue }
+        if b.shape is .Circle { c.g.glow(b.x + 0.12, b.y + 0.25, b.hw * 1.5, ink().fade(0.3)); c.g.drop(b.x, b.y, b.hw, b.hw, 0.0, bone(), bone_shade()) }
+        else {
+            c.g.block(b.x + 0.08, b.y + 0.16, b.hw, b.hh, b.a, 0.17, 0.0, ink().fade(0.16), ink().fade(0.0))
+            c.g.block(b.x, b.y, b.hw, b.hh, b.a, 0.17, 0.0, bone(), bone_shade())
+        }
+    }
+    if s.spin { c.g.drop(5.0, 6.6, 0.3, 0.3, 0.0, kit.hex(0xc91226u32), deep()) }
+    let b: kit.Body = c.w.bodies[PT_BALL]
+    if b.alive {
+        if s.aim {
+            let (vx, vy) = s.pull(c)
+            let p = std.f32.hypot(vx, vy)
+            if p > 0.8 { for i in 1u32..12u32 { let t = i.to_f32() * 0.028; c.g.disc(b.x + vx * t, b.y + vy * t, 0.09 - i.to_f32() * 0.004, deep().fade(0.85 - i.to_f32() * 0.06)) } }
+        } else if b.speed() < 0.05 && !c.over { c.g.ring(b.x, b.y, 0.48 + 0.05 * std.f32.sin(c.t * 5.0), 0.05, deep()) }
+        c.g.glow(b.x + 0.06, b.y + 0.14, 0.45, ink().fade(0.4))
+        red_cell(mut c.g, b.x, b.y, 0.3, b.x + b.y)
+    }
+    c.g.fluid(c.f)
+    c.g.over_liquid()
+    for i in 0u32..s.strokes { c.g.drop(5.0 + (i.to_f32() - (s.strokes.to_f32() - 1.0) * 0.5) * 0.44, 0.35, 0.14, 0.18, 0.0, kit.hex(0xc91226u32), deep()) }
+}

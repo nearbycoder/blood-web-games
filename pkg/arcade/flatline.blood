@@ -1,0 +1,116 @@
+/// Flatline: ride the heart monitor and jump the spikes. Hold for a higher jump.
+namespace arcade
+
+@derive(Copy)
+priv struct Spike { x: f32, h: f32, w: f32, done: bool }
+
+pub struct Flatline {
+    priv y: f32, priv v: f32
+    priv spikes: Vec<Spike>
+    priv gems: Vec<(f32, f32)>
+    priv far: f32
+    priv live: bool
+    priv air: bool
+    priv squash: f32
+    priv bonus: u32
+}
+
+priv const FT_X: f32 = 2.4
+priv const FT_Y: f32 = 9.4
+priv const FT_R: f32 = 0.36
+
+pub fn Flatline.new() -> Flatline { Flatline { y: FT_Y, v: 0.0, spikes: [], gems: [], far: 0.0, live: false, air: false, squash: 0.0, bonus: 0u32 } }
+
+pub fn Flatline.start(mut s: Flatline, mut c: Ctx) {
+    c.open(kit.SCENE_TILES, 16.0)
+    s.y = FT_Y - FT_R
+    s.v = 0.0
+    s.spikes.clear()
+    s.gems.clear()
+    s.far = 0.0
+    s.live = false
+    s.air = false
+    s.bonus = 0u32
+}
+
+pub fn Flatline.press(mut s: Flatline, mut c: Ctx) {
+    if c.over { return }
+    s.live = true
+    if s.air { return }
+    s.air = true
+    s.v = -10.8
+    c.sfx.play(kit.SFX_DRIP, 0.45, 1.2)
+    c.f.burst(mut c.rng, FT_X, FT_Y, 0.2, 7u32, -2.0, -2.0, 2.0, 0.0, 0.9)
+}
+
+pub fn Flatline.step(mut s: Flatline, mut c: Ctx) {
+    c.flow()
+    s.squash = kit.ease(s.squash, 0.0, 10.0, DT)
+    if c.over || !s.live { return }
+    let speed = 5.4 + std.f32.min(4.6, s.far * 0.012)
+    s.far += speed * DT
+    let edge = std.f32.max(12.0, c.g.right() + 2.0)
+    while s.spikes.is_empty() || s.spikes[s.spikes.len() - 1u64].x < edge - speed * 0.62 {
+        let last = if s.spikes.is_empty() { 6.0 } else { s.spikes[s.spikes.len() - 1u64].x }
+        let x = last + speed * 0.62 + c.rng.range(0.4, speed * 0.55)
+        let n = 1u32 + (if s.far > 60.0 { c.rng.below(3u32) } else { c.rng.below(2u32) })
+        for k in 0u32..n { s.spikes.push(Spike { x: x + k.to_f32() * 0.72, h: c.rng.range(0.9, 1.35 + std.f32.min(0.5, s.far * 0.003)), w: 0.36, done: false }) }
+        if c.rng.below(3u32) == 0u32 { s.gems.push((x + (n - 1u32).to_f32() * 0.36, FT_Y - 3.1)) }
+    }
+    if s.air {
+        // Letting go early cuts the jump short.
+        let g: f32 = if s.v < 0.0 && !c.down { 62.0 } else { 27.0 }
+        s.v += g * DT
+        s.y += s.v * DT
+        if s.y > FT_Y - FT_R { s.y = FT_Y - FT_R; s.air = false; s.squash = 0.35; if c.down { s.v = 0.0 } }
+    }
+    for i in 0..s.spikes.len() {
+        s.spikes[i].x -= speed * DT
+        let p: Spike = s.spikes[i]
+        if !p.done && p.x < FT_X - 0.5 { s.spikes[i].done = true; c.score += 0u32 }
+        if std.f32.abs(p.x - FT_X) > 1.2 { continue }
+        let d = std.f32.min(seg_dist(FT_X, s.y, p.x - p.w, FT_Y, p.x, FT_Y - p.h), seg_dist(FT_X, s.y, p.x, FT_Y - p.h, p.x + p.w, FT_Y))
+        if d < FT_R * 0.72 {
+            c.splash(FT_X, s.y, 1.5, 0.0)
+            c.lose("Flatlined")
+            return
+        }
+    }
+    if !s.spikes.is_empty() && s.spikes[0].x < c.g.left() - 1.0 { shift(mut s.spikes) }
+    let q: u64 = 0u64
+    while q < s.gems.len() {
+        s.gems[q].0 -= speed * DT
+        let (gx, gy) = s.gems[q]
+        if std.f32.hypot(gx - FT_X, gy - s.y) < 0.75 { s.bonus += 15u32; c.splash(gx, gy, 0.35, 1.0); c.ping(8u32); cut(mut s.gems, q) }
+        else if gx < c.g.left() - 1.0 { cut(mut s.gems, q) }
+        else { q += 1u64 }
+    }
+    c.score = (s.far * 0.5).to_u32() + s.bonus
+}
+
+pub fn Flatline.draw(s: Flatline, mut c: Ctx) {
+    c.pool(12.2)
+    let l = c.g.left()
+    let r = c.g.right()
+    let wire = kit.hex(0xc91226u32)
+    // The trace runs flat between spikes.
+    let from = l
+    for i in 0..s.spikes.len() {
+        let p: Spike = s.spikes[i]
+        if p.x - p.w > from { c.g.line(from, FT_Y, p.x - p.w, FT_Y, 0.075, wire) }
+        c.g.line(p.x - p.w, FT_Y, p.x, FT_Y - p.h, 0.085, wire)
+        c.g.line(p.x, FT_Y - p.h, p.x + p.w, FT_Y, 0.085, wire)
+        from = p.x + p.w
+    }
+    if r > from { c.g.line(from, FT_Y, r, FT_Y, 0.075, wire) }
+    c.g.block((l + r) * 0.5, FT_Y + 0.12, (r - l) * 0.5, 0.05, 0.0, 0.0, 0.0, wire.fade(0.2), wire.fade(0.0))
+    for q in 0..s.gems.len() { plasma(mut c.g, s.gems[q].0, s.gems[q].1 + 0.1 * std.f32.sin(c.t * 4.0), 0.28) }
+    if !c.over {
+        let beat = 0.05 * std.f32.max(0.0, std.f32.sin(c.t * 9.0))
+        heart(mut c.g, FT_X, s.y - 0.06 + s.squash * 0.2, 0.42 + beat, if s.air { s.v * 0.02 } else { 0.0 })
+        for i in 1u32..6u32 { let k = i.to_f32(); if s.live { c.g.blob(FT_X - k * 0.25, s.y - s.v * k * 0.018 * (if s.air { 1.0 } else { 0.0 }), 0.36 - k * 0.05, 0.0) } }
+    }
+    c.g.fluid(c.f)
+    c.g.over_liquid()
+    if !c.over { eyes(mut c.g, FT_X + 0.04, s.y - 0.1, 0.1, 0.8, kit.clampf(s.v * 0.1, -1.0, 1.0)) }
+}

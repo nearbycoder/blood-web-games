@@ -1,0 +1,138 @@
+/// Swish: flick the cell up through the ring. The ring keeps moving.
+namespace arcade
+
+pub struct Swish {
+    priv hx: f32, priv hy: f32
+    priv tx: f32, priv ty: f32
+    priv ball: u64
+    priv lives: u32
+    priv ax: f32, priv ay: f32
+    priv aim: bool
+    priv flying: bool
+    priv scored: bool
+    priv clean: bool
+    priv streak: u32
+    priv wait: f32
+    priv last_y: f32
+    priv sx: f32
+    priv net: f32
+}
+
+priv const SW_HALF: f32 = 0.95
+priv const SW_FLOOR: f32 = 12.1
+
+pub fn Swish.new() -> Swish {
+    Swish { hx: 6.5, hy: 4.6, tx: 6.5, ty: 4.6, ball: 4u64, lives: 3u32, ax: 0.0, ay: 0.0, aim: false, flying: false, scored: false, clean: true, streak: 0u32, wait: 0.0, last_y: 0.0, sx: 3.0, net: 0.0 }
+}
+
+pub fn Swish.start(mut s: Swish, mut c: Ctx) {
+    c.open(kit.SCENE_TILES, 15.0)
+    c.side_walls(0.65)
+    // The rim is two small knobs, bodies 2 and 3. The ball is 4.
+    let _ = c.w.add(kit.Body { bounce: 0.45, ..kit.Body.circle(0.0, 0.0, 0.12, 0.0) })
+    let _ = c.w.add(kit.Body { bounce: 0.45, ..kit.Body.circle(0.0, 0.0, 0.12, 0.0) })
+    s.ball = c.w.add(kit.Body { tag: 1u32, bounce: 0.6, gravity: 0.0, ..kit.Body.circle(3.0, 11.0, 0.42, 1.0) })
+    s.hx = 6.5; s.hy = 4.8; s.tx = 6.5; s.ty = 4.8
+    s.lives = 3u32
+    s.streak = 0u32
+    s.sx = 3.0
+    s.rest(mut c)
+}
+
+priv fn Swish.rest(mut s: Swish, mut c: Ctx) {
+    s.flying = false
+    s.scored = false
+    s.clean = true
+    s.aim = false
+    c.w.bodies[s.ball] = kit.Body { x: s.sx, y: 10.9, vx: 0.0, vy: 0.0, w: 0.0, gravity: 0.0, ..c.w.bodies[s.ball] }
+}
+
+pub fn Swish.press(mut s: Swish, mut c: Ctx) { s.ax = c.px; s.ay = c.py; s.aim = !s.flying && !c.over }
+
+priv fn Swish.pull(s: Swish, c: Ctx) -> (f32, f32) {
+    // Flick either way: up like a throw, or down like a slingshot.
+    let dx = c.px - s.ax
+    let dy = c.py - s.ay
+    let g: f32 = if dy > 0.0 { -1.0 } else { 1.0 }
+    let d = std.f32.hypot(dx, dy)
+    if d < 0.15 { return (0.0, 0.0) }
+    let v = std.f32.min(d, 3.4) * 4.9
+    (dx / d * v * g, dy / d * v * g)
+}
+
+pub fn Swish.release(mut s: Swish, mut c: Ctx) {
+    if !s.aim { return }
+    s.aim = false
+    let (vx, vy) = s.pull(c)
+    if vy > -3.0 { return }
+    s.flying = true
+    c.w.bodies[s.ball].gravity = 1.0
+    c.w.bodies[s.ball].vx = vx
+    c.w.bodies[s.ball].vy = vy
+    c.w.bodies[s.ball].w = vx
+    c.sfx.play(kit.SFX_DRIP, 0.5, 0.8)
+}
+
+pub fn Swish.step(mut s: Swish, mut c: Ctx) {
+    if !s.flying && c.score >= 5u32 { s.tx = 5.0 + 3.0 * std.f32.sin(c.t * (0.5 + std.f32.min(0.8, c.score.to_f32() * 0.012))) }
+    s.hx = kit.ease(s.hx, s.tx, 5.0, DT)
+    s.hy = kit.ease(s.hy, s.ty, 5.0, DT)
+    s.net = kit.ease(s.net, 0.0, 6.0, DT)
+    c.w.bodies[2].x = s.hx - SW_HALF; c.w.bodies[2].y = s.hy
+    c.w.bodies[3].x = s.hx + SW_HALF; c.w.bodies[3].y = s.hy
+    // On the way up the ball passes the rim, as if behind it.
+    let up = c.w.bodies[s.ball].vy < 0.0
+    c.w.bodies[2].alive = !up
+    c.w.bodies[3].alive = !up
+    c.w.step(DT)
+    c.w.bodies[2].alive = true
+    c.w.bodies[3].alive = true
+    c.flow()
+    let b: kit.Body = c.w.bodies[s.ball]
+    if c.over || !s.flying { s.last_y = b.y; return }
+    if b.hit > 0.5 { s.clean = false; c.sfx.play(kit.SFX_THUD, 0.4, 1.6) }
+    if !s.scored && b.vy > 0.0 && s.last_y <= s.hy && b.y > s.hy && std.f32.abs(b.x - s.hx) < SW_HALF - 0.1 {
+        s.scored = true
+        s.streak += 1u32
+        c.score += (if s.clean { 3u32 } else { 2u32 })
+        s.net = 1.0
+        c.splash(s.hx, s.hy + 0.6, if s.clean { 0.9 } else { 0.5 }, if s.clean { 1.0 } else { 0.0 })
+        c.ping(s.streak + 2u32)
+        c.w.bodies[s.ball].vx *= 0.3
+    }
+    s.last_y = b.y
+    if b.y > SW_FLOOR {
+        c.splash(b.x, SW_FLOOR, 0.7, 0.0)
+        c.wave.kick(b.x, -8.0)
+        if s.scored {
+            s.tx = c.rng.range(2.0, 8.0)
+            s.ty = c.rng.range(3.3, 6.4)
+            s.sx = c.rng.range(1.8, 8.2)
+        } else {
+            s.streak = 0u32
+            s.lives -= 1u32
+            if s.lives == 0u32 { c.w.bodies[s.ball].y = 40.0; c.w.bodies[s.ball].gravity = 0.0; c.lose("All out of cells"); return }
+        }
+        s.rest(mut c)
+    }
+}
+
+pub fn Swish.draw(s: Swish, mut c: Ctx) {
+    c.pool(12.4)
+    c.rails(0.7, 12.9)
+    c.lives(s.lives, 3u32)
+    if s.aim { let (vx, vy) = s.pull(c); if vy < -3.0 { c.trace(s.sx, 10.9, vx, vy, 11u32, 0.055) } }
+    // Net: threads that swing when the ball goes through.
+    for i in 0u32..6u32 {
+        let t = i.to_f32() / 5.0
+        let x = s.hx - SW_HALF + t * SW_HALF * 2.0
+        let q = s.hx + (t - 0.5) * SW_HALF * 1.1 + s.net * 0.2 * std.f32.sin(c.t * 22.0 + t * 3.0)
+        c.g.line(x, s.hy, q, s.hy + 1.25 + s.net * 0.25, 0.03, kit.hex(0xffffffu32).fade(0.9))
+        c.g.line(x, s.hy, s.hx + (0.5 - t) * SW_HALF * 1.1, s.hy + 1.25 + s.net * 0.25, 0.02, ink().fade(0.25))
+    }
+    let b: kit.Body = c.w.bodies[s.ball]
+    if !c.over { c.g.glow(b.x + 0.1, b.y + 0.2, 0.75, ink().fade(0.2)); red_cell(mut c.g, b.x, b.y, 0.46, b.a) }
+    c.g.fluid(c.f)
+    c.g.over_liquid()
+    c.g.block(s.hx, s.hy, SW_HALF + 0.12, 0.09, 0.0, 0.09, 0.0, blood(), deep())
+}

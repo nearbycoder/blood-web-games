@@ -1,0 +1,148 @@
+/// Pins: ten frames of bowling with a clot and bone pins, seen from above.
+namespace arcade
+
+priv const PN_PIN: u32 = 2u32
+priv const PN_BALL: u32 = 1u32
+
+pub struct Pins {
+    priv frame: u32
+    priv roll: u32
+    priv ax: f32, priv ay: f32
+    priv aim: bool
+    priv ball: i64
+    priv down: u32
+    priv t: f32
+    priv x: f32
+    priv marks: Vec<u32>
+}
+
+pub fn Pins.new() -> Pins { Pins { frame: 0u32, roll: 0u32, ax: 0.0, ay: 0.0, aim: false, ball: -1i64, down: 0u32, t: 0.0, x: 5.0, marks: [] } }
+
+priv fn Pins.rack(mut s: Pins, mut c: Ctx) {
+    for i in 3u64..c.w.bodies.len() { c.w.kill(i) }
+    for r in 0u32..4u32 {
+        for k in 0u32..=r {
+            let x = 5.0 + (k.to_f32() - r.to_f32() * 0.5) * 1.12
+            let y = 4.9 - r.to_f32() * 0.97
+            let _ = c.w.add(kit.Body { tag: PN_PIN, drag: 1.1, bounce: 0.5, mu: 0.2, aux: 0.0, ..kit.Body.circle(x, y, 0.3, 0.5) })
+        }
+    }
+    s.roll = 0u32
+    s.down = 0u32
+}
+
+pub fn Pins.start(mut s: Pins, mut c: Ctx) {
+    c.open(kit.SCENE_STEEL, 0.0)
+    // Gutters run down both sides.
+    let _ = c.w.add(kit.Body { bounce: 0.3, ..kit.Body.block(0.9, 6.0, 0.25, 9.0, 0.0) })
+    let _ = c.w.add(kit.Body { bounce: 0.3, ..kit.Body.block(9.1, 6.0, 0.25, 9.0, 0.0) })
+    let _ = c.w.add(kit.Body { bounce: 0.2, ..kit.Body.block(5.0, 0.4, 5.0, 0.3, 0.0) })
+    s.frame = 0u32
+    s.ball = -1i64
+    s.aim = false
+    s.x = 5.0
+    s.marks.clear()
+    s.rack(mut c)
+}
+
+pub fn Pins.press(mut s: Pins, mut c: Ctx) { s.ax = c.px; s.ay = c.py; s.aim = s.ball < 0i64 && !c.over }
+
+priv fn Pins.throw(s: Pins, c: Ctx) -> (f32, f32) {
+    let dx = c.px - s.ax
+    let dy = c.py - s.ay
+    // Pulling back works as well as swiping up.
+    let g: f32 = if dy > 0.0 { -1.0 } else { 1.0 }
+    let d = std.f32.hypot(dx, dy)
+    if d < 0.3 { return (0.0, 0.0) }
+    let v = 7.0 + std.f32.min(d, 4.0) * 2.4
+    (kit.clampf(dx / d * g, -0.4, 0.4) * v, 0.0 - v * 0.96)
+}
+
+pub fn Pins.release(mut s: Pins, mut c: Ctx) {
+    if !s.aim { return }
+    s.aim = false
+    let (vx, vy) = s.throw(c)
+    if vy > -1.0 { return }
+    s.ball = c.w.add(kit.Body { tag: PN_BALL, vx, vy, drag: 0.08, bounce: 0.1, mu: 0.1, ..kit.Body.circle(s.x, 11.2, 0.52, 2.6) }).to_i64()
+    s.t = 0.0
+    c.sfx.play(kit.SFX_THUD, 0.7, 0.7)
+}
+
+pub fn Pins.step(mut s: Pins, mut c: Ctx) {
+    c.w.step(DT)
+    c.flow()
+    for i in 0..c.f.len() { c.f.vx[i] *= 0.975; c.f.vy[i] *= 0.975 }
+    if s.ball < 0i64 {
+        if !s.aim && !c.over { s.x = kit.ease(s.x, kit.clampf(c.px, 1.9, 8.1), 14.0, DT) }
+        return
+    }
+    s.t += DT
+    let b: kit.Body = c.w.bodies[s.ball.to_u64()]
+    // Blood trail down the lane.
+    if (s.t * 60.0).to_u32() % 3u32 == 0u32 && b.y > 1.0 { c.f.add(b.x + c.rng.range(-0.2, 0.2), b.y + 0.4, b.vx * 0.1, 0.0, 0.0, 0.8) }
+    for i in 3u64..c.w.bodies.len() {
+        let p: kit.Body = c.w.bodies[i]
+        if !p.alive || p.tag != PN_PIN { continue }
+        if p.aux == 0.0 {
+            if p.speed() > 0.7 {
+                c.w.bodies[i].aux = 0.001
+                s.down += 1u32
+                c.f.burst(mut c.rng, p.x, p.y, 0.2, 12u32, p.vx * 0.3, p.vy * 0.3, 4.0, 0.0, 1.4)
+                c.sfx.play(kit.SFX_CLINK, 0.6, c.rng.range(0.6, 0.9))
+                c.shake = std.f32.max(c.shake, 0.07)
+            }
+        } else {
+            c.w.bodies[i].aux += DT
+            if p.aux > 1.1 { c.w.kill(i) }
+        }
+    }
+    if s.t < 2.9 { return }
+    c.w.kill(s.ball.to_u64())
+    s.ball = -1i64
+    s.roll += 1u32
+    let clear = s.down >= 10u32
+    if clear || s.roll == 2u32 {
+        let bonus = if clear { if s.roll == 1u32 { 20u32 } else { 10u32 } } else { 0u32 }
+        c.score += s.down + bonus
+        s.marks.push(if clear && s.roll == 1u32 { 12u32 } else if clear { 11u32 } else { s.down })
+        if clear { for k in 0u32..4u32 { c.splash(2.0 + k.to_f32() * 2.0, 3.0, 0.8, 1.0) }; c.ping(12u32) }
+        s.frame += 1u32
+        if s.frame == 10u32 { for i in 3u64..c.w.bodies.len() { c.w.kill(i) }; c.lose("Ten frames done") } else { s.rack(mut c) }
+    } else { for i in 3u64..c.w.bodies.len() { if c.w.bodies[i].alive && c.w.bodies[i].aux > 0.0 { c.w.kill(i) } } }
+}
+
+pub fn Pins.draw(s: Pins, mut c: Ctx) {
+    c.pool(12.7)
+    c.g.block(5.0, 6.6, 3.9, 6.6, 0.0, 0.1, 0.0, kit.hex(0xf0aaa2u32), kit.hex(0xd9857eu32))
+    for i in 0u32..7u32 { c.g.block(1.1 + i.to_f32() * 1.114 + 0.56, 6.6, 0.02, 6.5, 0.0, 0.0, 0.0, kit.hex(0xd9857eu32).fade(0.7), ink().fade(0.0)) }
+    for i in 0u32..5u32 { let o = (i.to_f32() - 2.0) * 0.9; c.g.drop(5.0 + o, 8.3 + std.f32.abs(o) * 0.45, 0.1, 0.2, 0.0, deep(), ink()) }
+    c.g.block(0.9, 6.6, 0.25, 6.7, 0.0, 0.2, 0.0, bone(), bone_shade())
+    c.g.block(9.1, 6.6, 0.25, 6.7, 0.0, 0.2, 0.0, bone(), bone_shade())
+    for i in 3u64..c.w.bodies.len() {
+        let b: kit.Body = c.w.bodies[i]
+        if !b.alive || b.tag != PN_PIN { continue }
+        let k = if b.aux > 0.0 { std.f32.max(0.0, 1.0 - b.aux) } else { 1.0 }
+        c.g.glow(b.x + 0.12, b.y + 0.24, 0.52 * k, ink().fade(0.35))
+        // A fallen pin lies along the way it was hit.
+        if b.aux > 0.0 { let a = std.f32.atan2(b.vy, b.vx + 0.001); let (sn, cs) = std.f32.sin_cos(a); bone_bar(mut c.g, b.x - cs * 0.4, b.y - sn * 0.4, b.x + cs * 0.4, b.y + sn * 0.4, 0.17 * std.f32.min(1.0, k * 2.0)) }
+        else { c.g.drop(b.x, b.y, 0.34, 0.34, 0.0, bone(), bone_shade()); c.g.ring(b.x, b.y, 0.2, 0.055, blood()) }
+    }
+    if s.ball >= 0i64 {
+        let b: kit.Body = c.w.bodies[s.ball.to_u64()]
+        if b.y > 0.9 { c.g.blob(b.x, b.y, 0.98, 0.0); c.g.blob(b.x, b.y, 0.8, 0.0) }
+    } else if !c.over {
+        c.g.blob(s.x, 11.2, 0.98, 0.0)
+        c.g.blob(s.x, 11.2, 0.8, 0.0)
+        if s.aim { let (vx, vy) = s.throw(c); if vy < -1.0 { for i in 1u32..14u32 { let t = i.to_f32() * 0.04; c.g.disc(s.x + vx * t, 11.2 + vy * t, 0.08, deep().fade(0.8 - i.to_f32() * 0.05)) } } }
+    }
+    c.g.fluid(c.f)
+    c.g.over_liquid()
+    // Score card: a bead per frame. Gold is a strike or spare.
+    for i in 0u32..10u32 {
+        let x = 5.0 + (i.to_f32() - 4.5) * 0.56
+        let y: f32 = 0.42
+        if i >= s.marks.len().to_u32() { c.g.ring(x, y, 0.2, 0.05, if i == s.frame { blood() } else { ink().fade(0.35) }); continue }
+        let m: u32 = s.marks[i.to_u64()]
+        if m > 10u32 { plasma(mut c.g, x, y, 0.23) } else { c.g.disc(x, y, 0.06 + 0.016 * m.to_f32(), blood()) }
+    }
+}

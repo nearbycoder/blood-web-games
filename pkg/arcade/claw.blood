@@ -1,0 +1,166 @@
+/// Claw: grab organs from the pit and drop them down the chute. A bad grip slips.
+namespace arcade
+
+priv const CW_TOP: f32 = 2.2
+priv const CW_CHUTE: f32 = 1.35
+
+pub struct Claw {
+    priv x: f32, priv y: f32
+    /// 0 aiming, 1 going down, 2 closing, 3 going up, 4 to the chute, 5 letting go
+    priv mode: u32
+    priv t: f32
+    priv held: i64
+    priv off: f32
+    priv grip: f32
+    priv open: f32
+    priv tries: u32
+    priv sway: f32
+    priv vx: f32
+}
+
+pub fn Claw.new() -> Claw { Claw { x: 5.0, y: CW_TOP, mode: 0u32, t: 0.0, held: -1i64, off: 0.0, grip: 1.0, open: 1.0, tries: 8u32, sway: 0.0, vx: 0.0 } }
+
+priv fn cw_add(mut c: Ctx, k: u32, x: f32, y: f32) {
+    // Tags: 1 red cell, 2 eyeball, 3 kidney, 4 heart, 5 gold.
+    let r: f32 = if k == 1u32 { 0.48 } else if k == 2u32 { 0.5 } else if k == 3u32 { 0.55 } else if k == 4u32 { 0.6 } else { 0.36 }
+    let _ = c.w.add(kit.Body { tag: k, mu: 0.45, bounce: 0.1, a: c.rng.range(0.0, 6.0), ..kit.Body.circle(x, y, r, 1.0) })
+}
+
+pub fn Claw.start(mut s: Claw, mut c: Ctx) {
+    c.open(kit.SCENE_TILES, 16.0)
+    // Pit, divider and chute.
+    let _ = c.w.add(kit.Body { mu: 0.6, ..kit.Body.block(6.3, 12.1, 3.9, 0.3, 0.0) })
+    let _ = c.w.add(kit.Body.block(2.6, 10.3, 0.16, 2.0, 0.0))
+    let _ = c.w.add(kit.Body.block(10.1, 8.0, 0.2, 5.0, 0.0))
+    let _ = c.w.add(kit.Body.block(-0.1, 8.0, 0.2, 5.0, 0.0))
+    for i in 0u32..17u32 {
+        let k = if i < 6u32 { 1u32 } else if i < 11u32 { 2u32 } else if i < 14u32 { 3u32 } else if i < 16u32 { 4u32 } else { 5u32 }
+        cw_add(mut c, k, 3.4 + (i % 5u32).to_f32() * 1.35, 6.4 + (i / 5u32).to_f32() * 1.2)
+    }
+    s.x = 5.0
+    s.y = CW_TOP
+    s.mode = 0u32
+    s.held = -1i64
+    s.tries = 8u32
+    s.open = 1.0
+}
+
+pub fn Claw.release(mut s: Claw, mut c: Ctx) {
+    if s.mode != 0u32 || s.tries == 0u32 { return }
+    s.mode = 1u32
+    s.tries -= 1u32
+    c.sfx.play(kit.SFX_CLINK, 0.4, 0.6)
+}
+
+pub fn Claw.step(mut s: Claw, mut c: Ctx) {
+    s.t += DT
+    let was = s.x
+    if s.mode == 0u32 {
+        if !c.over { s.x = kit.ease(s.x, kit.clampf(c.px, 3.2, 9.4), 6.0, DT) }
+        s.open = kit.ease(s.open, 1.0, 10.0, DT)
+        if s.tries == 0u32 && s.t > 1.2 { c.lose("Out of goes") }
+    } else if s.mode == 1u32 {
+        s.y += 5.2 * DT
+        // Stops on the first thing under its palm.
+        let hit = s.y > 10.6
+        for i in 4u64..c.w.bodies.len() {
+            let b: kit.Body = c.w.bodies[i]
+            if b.alive && std.f32.hypot(b.x - s.x, b.y - s.y - 0.75) < b.hw + 0.08 { hit = true }
+        }
+        if hit { s.mode = 2u32; s.t = 0.0 }
+    } else if s.mode == 2u32 {
+        s.open = std.f32.max(0.0, 1.0 - s.t * 3.4)
+        if s.t > 0.36 {
+            let best: f32 = 1.05
+            for i in 4u64..c.w.bodies.len() {
+                let b: kit.Body = c.w.bodies[i]
+                if !b.alive { continue }
+                let d = std.f32.hypot(b.x - s.x, (b.y - s.y - 1.0) * 0.7)
+                if d < best { best = d; s.held = i.to_i64(); s.off = b.x - s.x }
+            }
+            // Dead centre never slips. The further off, the sooner it goes.
+            s.grip = if std.f32.abs(s.off) < 0.24 { 99.0 } else { c.rng.range(0.5, 2.8) / (std.f32.abs(s.off) + 0.35) }
+            s.mode = 3u32
+            s.t = 0.0
+            c.sfx.play(kit.SFX_THUD, 0.5, 1.3)
+        }
+    } else if s.mode == 3u32 {
+        s.y -= 3.6 * DT
+        if s.y <= CW_TOP { s.y = CW_TOP; s.mode = if s.held >= 0i64 { 4u32 } else { 0u32 }; s.t = 0.0 }
+    } else if s.mode == 4u32 {
+        s.x = std.f32.max(CW_CHUTE, s.x - 4.4 * DT)
+        if s.x <= CW_CHUTE { s.mode = 5u32; s.t = 0.0 }
+    } else {
+        s.open = std.f32.min(1.0, s.t * 4.0)
+        if s.t > 0.2 { s.held = -1i64 }
+        if s.t > 0.7 { s.mode = 0u32; s.t = 0.0 }
+    }
+    if s.held >= 0i64 {
+        let i = s.held.to_u64()
+        c.w.bodies[i].x = s.x + s.off * 0.7
+        c.w.bodies[i].y = s.y + 0.95
+        c.w.bodies[i].vx = (s.x - was) / DT
+        c.w.bodies[i].vy = 0.0
+        c.w.bodies[i].w = 0.0
+        if s.mode == 3u32 || s.mode == 4u32 { s.grip -= DT }
+        if s.grip < 0.0 { s.held = -1i64; s.open = 0.5; c.sfx.play(kit.SFX_DRIP, 0.5, 0.6); if s.mode == 4u32 { s.mode = 0u32; s.t = 0.0 } }
+    }
+    s.sway = kit.ease(s.sway, (s.x - was) / DT * -0.05, 5.0, DT)
+    c.w.step(DT)
+    c.flow()
+    for i in 4u64..c.w.bodies.len() {
+        let b: kit.Body = c.w.bodies[i]
+        if !b.alive || b.y < 12.6 { continue }
+        let k = b.tag
+        c.w.kill(i)
+        c.score += if k == 1u32 { 5u32 } else if k == 2u32 { 8u32 } else if k == 3u32 { 10u32 } else if k == 4u32 { 20u32 } else { 40u32 }
+        if k >= 4u32 { s.tries += 1u32 }
+        if k == 5u32 { s.tries += 1u32 }
+        c.splash(b.x, 12.5, if k >= 4u32 { 1.3 } else { 0.8 }, if k == 5u32 { 1.0 } else { 0.0 })
+        c.wave.kick(b.x, -10.0)
+        c.ping(k * 2u32 + 2u32)
+        // The pit is topped up from above.
+        cw_add(mut c, if c.rng.below(12u32) == 0u32 { 5u32 } else { 1u32 + c.rng.below(4u32) }, c.rng.range(4.0, 9.0), -1.5)
+    }
+}
+
+pub fn Claw.draw(s: Claw, mut c: Ctx) {
+    c.pool(12.6)
+    c.rails(0.9, 13.0)
+    for i in 4u64..c.w.bodies.len() {
+        let b: kit.Body = c.w.bodies[i]
+        if !b.alive { continue }
+        if b.tag == 1u32 { red_cell(mut c.g, b.x, b.y, b.hw, b.a) }
+        else if b.tag == 2u32 {
+            let (sn, cs) = std.f32.sin_cos(b.a)
+            c.g.drop(b.x, b.y, b.hw, b.hw, 0.0, bone(), kit.hex(0xc9a9b4u32))
+            c.g.disc(b.x + cs * 0.18, b.y + sn * 0.18, 0.21, vein())
+            c.g.disc(b.x + cs * 0.21, b.y + sn * 0.21, 0.11, ink())
+        }
+        else if b.tag == 3u32 {
+            let (sn, cs) = std.f32.sin_cos(b.a)
+            c.g.drop(b.x, b.y, b.hw * 1.05, b.hw * 0.82, b.a, kit.hex(0xa52a3au32), deep())
+            c.g.disc(b.x - sn * b.hw * 0.62, b.y + cs * b.hw * 0.62, 0.13, kit.hex(0xe9b0a6u32))
+        }
+        else if b.tag == 4u32 { heart(mut c.g, b.x, b.y, b.hw * 0.78, b.a) }
+        else { plasma(mut c.g, b.x, b.y, b.hw) }
+    }
+    c.g.block(6.3, 12.1, 3.9, 0.3, 0.0, 0.1, 0.0, steel(), steel_dark())
+    c.g.block(2.6, 10.3, 0.16, 2.0, 0.0, 0.12, 0.0, bone(), bone_shade())
+    for i in 0u32..3u32 { let y = 9.2 + i.to_f32() * 0.75 + (c.t * 1.2) % 0.75; c.g.line(0.95, y, 1.35, y + 0.3, 0.06, blood().fade(0.6)); c.g.line(1.35, y + 0.3, 1.75, y, 0.06, blood().fade(0.6)) }
+    c.g.fluid(c.f)
+    c.g.over_liquid()
+    c.g.block(5.0, 1.0, 5.15, 0.14, 0.0, 0.1, 0.0, steel(), steel_dark())
+    c.g.block(s.x, 1.0, 0.5, 0.22, 0.0, 0.1, 0.0, bone(), bone_shade())
+    let hx = s.x + s.sway
+    c.g.line(s.x, 1.1, hx, s.y - 0.2, 0.05, steel_dark())
+    for side in 0u32..2u32 {
+        let m: f32 = if side == 0u32 { -1.0 } else { 1.0 }
+        let k = 0.42 + s.open * 0.38
+        c.g.line(hx + m * 0.2, s.y + 0.05, hx + m * k * 1.15, s.y + 0.65, 0.08, steel())
+        c.g.line(hx + m * k * 1.15, s.y + 0.65, hx + m * (k - 0.22), s.y + 1.4, 0.07, steel())
+        c.g.disc(hx + m * k * 1.15, s.y + 0.65, 0.11, blood())
+    }
+    c.g.block(hx, s.y, 0.42, 0.24, 0.0, 0.12, 0.0, steel(), steel_dark())
+    for i in 0u32..s.tries { c.g.drop(5.0 + (i.to_f32() - (s.tries.to_f32() - 1.0) * 0.5) * 0.44, 0.42, 0.14, 0.18, 0.0, kit.hex(0xc91226u32), deep()) }
+}

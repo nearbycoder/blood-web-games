@@ -1,0 +1,136 @@
+/// Plughole: circle the drain on one of two lanes. Tap to switch. Dodge the bones.
+namespace arcade
+
+@derive(Copy)
+priv struct Bit { a: f32, lane: f32, bone: bool }
+
+pub struct Drain {
+    priv bits: Vec<Bit>
+    priv a: f32
+    priv lane: f32
+    priv want: f32
+    priv placed: f32
+    priv tx: Vec<f32>, priv ty: Vec<f32>
+    priv got: u32
+}
+
+priv const DR_X: f32 = 5.0
+priv const DR_Y: f32 = 6.6
+priv const DR_IN: f32 = 2.35
+priv const DR_OUT: f32 = 4.05
+
+pub fn Drain.new() -> Drain { Drain { bits: [], a: 0.0, lane: DR_OUT, want: DR_OUT, placed: 0.0, tx: [], ty: [], got: 0u32 } }
+
+pub fn Drain.start(mut s: Drain, mut c: Ctx) {
+    c.open(kit.SCENE_STEEL, 0.0)
+    s.bits.clear()
+    s.tx.clear()
+    s.ty.clear()
+    s.a = -1.57
+    s.lane = DR_OUT
+    s.want = DR_OUT
+    s.placed = -0.2
+    s.got = 0u32
+}
+
+pub fn Drain.press(mut s: Drain, mut c: Ctx) {
+    if c.over { return }
+    s.want = if s.want > 3.0 { DR_IN } else { DR_OUT }
+    c.sfx.play(kit.SFX_DRIP, 0.4, if s.want > 3.0 { 1.4 } else { 0.9 })
+}
+
+pub fn Drain.step(mut s: Drain, mut c: Ctx) {
+    // Loose liquid spirals down the hole.
+    for i in 0..c.f.len() {
+        let dx = DR_X - c.f.x[i]
+        let dy = DR_Y - c.f.y[i]
+        let d = std.f32.max(0.3, std.f32.hypot(dx, dy))
+        c.f.vx[i] += (dx / d * 11.0 - dy / d * 7.0) * DT
+        c.f.vy[i] += (dy / d * 11.0 + dx / d * 7.0) * DT
+    }
+    c.flow()
+    if c.over { return }
+    s.lane = kit.ease(s.lane, s.want, 13.0, DT)
+    let speed = 1.55 + std.f32.min(1.35, c.t * 0.014)
+    // Same pace on both lanes would feel wrong: the inside is quicker round.
+    s.a += speed * (if s.lane > 3.2 { 1.0 } else { 1.12 }) * DT
+    while s.placed < s.a + 4.4 {
+        s.placed += c.rng.range(0.62, 1.0) + 0.25 * std.f32.max(0.0, 1.0 - c.t / 40.0)
+        let lane: f32 = if c.rng.below(2u32) == 0u32 { DR_IN } else { DR_OUT }
+        s.bits.push(Bit { a: s.placed, lane, bone: true })
+        if c.rng.below(5u32) < 3u32 { s.bits.push(Bit { a: s.placed, lane: DR_IN + DR_OUT - lane, bone: false }) }
+    }
+    let (sn, cs) = std.f32.sin_cos(s.a)
+    let x = DR_X + cs * s.lane
+    let y = DR_Y + sn * s.lane
+    let i: u64 = 0u64
+    while i < s.bits.len() {
+        let b: Bit = s.bits[i]
+        if b.a < s.a - 1.2 { cut(mut s.bits, i); continue }
+        let (bs, bc) = std.f32.sin_cos(b.a)
+        let d = std.f32.hypot(DR_X + bc * b.lane - x, DR_Y + bs * b.lane - y)
+        if d < 0.62 {
+            if b.bone {
+                c.splash(x, y, 1.4, 0.0)
+                c.lose("Down the drain")
+                return
+            }
+            s.got += 1u32
+            c.score += 3u32
+            c.ping(s.got % 14u32)
+            c.f.burst(mut c.rng, DR_X + bc * b.lane, DR_Y + bs * b.lane, 0.2, 12u32, 0.0, 0.0, 3.5, 1.0, 1.8)
+            cut(mut s.bits, i)
+            continue
+        }
+        i += 1u64
+    }
+    c.score = std.num.max(c.score, s.got * 3u32 + ((s.a + 1.57) / 0.8).to_u32())
+    s.tx.push(x)
+    s.ty.push(y)
+    if s.tx.len() > 30u64 { shift(mut s.tx); shift(mut s.ty) }
+}
+
+pub fn Drain.draw(s: Drain, mut c: Ctx) {
+    c.pool(13.0)
+    c.g.glow(DR_X + 0.15, DR_Y + 0.35, 5.6, ink().fade(0.35))
+    c.g.disc(DR_X, DR_Y, 4.95, bone())
+    c.g.ring(DR_X, DR_Y, 4.95, 0.14, bone_shade())
+    c.g.ring(DR_X, DR_Y, DR_OUT + 0.05, 0.1, bone_shade().fade(0.55))
+    c.g.ring(DR_X, DR_Y, DR_IN + 0.05, 0.1, bone_shade().fade(0.55))
+    c.g.disc(DR_X, DR_Y, 1.15, steel())
+    c.g.disc(DR_X, DR_Y, 1.0, ink())
+    // Arms of blood wind into the hole.
+    for arm in 0u32..3u32 {
+        for k in 0u32..22u32 {
+            let t = k.to_f32() / 21.0
+            let (sn, cs) = std.f32.sin_cos(arm.to_f32() * 2.094 + t * 2.6 - c.t * 2.2)
+            let d = 1.7 - 1.35 * t
+            c.g.blob(DR_X + cs * d, DR_Y + sn * d, 0.2 + 0.26 * t, 0.0)
+        }
+    }
+    for i in 0..s.bits.len() {
+        let b: Bit = s.bits[i]
+        let show = kit.clampf((s.a + 4.3 - b.a) * 2.0, 0.0, 1.0) * kit.clampf((b.a - s.a + 1.2) * 2.5, 0.0, 1.0)
+        let (sn, cs) = std.f32.sin_cos(b.a)
+        let x = DR_X + cs * b.lane
+        let y = DR_Y + sn * b.lane
+        if b.bone {
+            c.g.glow(x + 0.08, y + 0.16, 0.7 * show, ink().fade(0.3))
+            bone_bar(mut c.g, x - cs * 0.42 * show, y - sn * 0.42 * show, x + cs * 0.42 * show, y + sn * 0.42 * show, 0.21 * show)
+            c.g.disc(x, y, 0.07 * show, deep())
+        } else { plasma(mut c.g, x, y, 0.24 * show) }
+    }
+    if !c.over && !s.tx.is_empty() {
+        for i in 0..s.tx.len() { c.g.blob(s.tx[i], s.ty[i], 0.1 + 0.48 * (i.to_f32() / s.tx.len().to_f32()), 0.0) }
+        let n = s.tx.len() - 1u64
+        c.g.blob(s.tx[n], s.ty[n], 0.66, 0.0)
+        c.g.blob(s.tx[n], s.ty[n], 0.5, 0.0)
+    }
+    c.g.fluid(c.f)
+    c.g.over_liquid()
+    if !c.over && !s.tx.is_empty() {
+        let n = s.tx.len() - 1u64
+        let (sn, cs) = std.f32.sin_cos(s.a + 1.57)
+        eyes(mut c.g, s.tx[n], s.ty[n], 0.11, cs, sn)
+    }
+}

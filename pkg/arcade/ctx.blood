@@ -15,6 +15,11 @@ pub struct Ctx {
     /// Pointer in world units, and whether it is held.
     pub px: f32, pub py: f32
     pub down: bool
+    /// Left or right arrow key, -1 to 1, and whether the keyboard is in use.
+    pub kx: f32
+    pub by_key: bool
+    /// Camera shake in world units. Fades by itself.
+    pub shake: f32
     pub score: u32
     pub best: u32
     pub over: bool
@@ -26,7 +31,7 @@ pub fn Ctx.new(seed: u32) -> Ctx {
     Ctx {
         w: kit.World.new(18.0), f: kit.Fluid.new(0.34, 18.0, 700u64), wave: kit.Wave.new(),
         g: kit.Gfx.new(kit.SCENE_TILES), rng: kit.Rng.new(seed), sfx: kit.Sfx.new(),
-        t: 0.0, px: 5.0, py: 3.0, down: false, score: 0u32, best: 0u32, over: false, title: "",
+        t: 0.0, px: 5.0, py: 3.0, down: false, kx: 0.0, by_key: false, shake: 0.0, score: 0u32, best: 0u32, over: false, title: "",
     }
 }
 
@@ -108,3 +113,147 @@ pub fn white_cell(mut g: kit.Gfx, x: f32, y: f32, r: f32, a: f32) {
     g.drop(x - c * r * 0.24 - s * r * 0.10, y - s * r * 0.24 + c * r * 0.10, r * 0.33, r * 0.33, a, nuc, dark)
     g.drop(x + s * r * 0.28, y - c * r * 0.28, r * 0.27, r * 0.27, a, nuc, dark)
 }
+
+/// Slate wiped, backdrop and gravity set: the first line of most games' `start`.
+pub fn Ctx.open(mut c: Ctx, scene: u32, gravity: f32) {
+    c.reset(gravity, 0.3)
+    c.g.scene = scene
+    c.shake = 0.0
+}
+
+/// Moves the liquid and lets the pool drink what reaches it.
+pub fn Ctx.flow(mut c: Ctx) {
+    c.f.step(mut c.w, DT)
+    let _ = c.sink()
+}
+
+/// A wet burst with sound and a little camera shake. `size` runs from about 0.2 to 1.5.
+pub fn Ctx.splash(mut c: Ctx, x: f32, y: f32, size: f32, kind: f32) {
+    let n = (8.0 + size * 34.0).to_u32()
+    c.f.burst(mut c.rng, x, y, 0.12 + size * 0.5, n, 0.0, -1.5, 3.0 + size * 4.0, kind, 1.5)
+    c.sfx.play(kit.SFX_SPLAT, std.f32.min(0.9, 0.3 + size * 0.45), std.f32.max(0.6, 1.5 - size * 0.6))
+    c.shake = std.f32.max(c.shake, size * 0.10)
+}
+
+/// A bright pickup sound that climbs with `n`.
+pub fn Ctx.ping(mut c: Ctx, n: u32) {
+    c.sfx.play(kit.SFX_CLINK, 0.45, 0.8 + 0.06 * std.num.min(n, 14u32).to_f32())
+}
+
+/// Left, right or neither: the arrow keys, or which half of the screen is held.
+pub fn Ctx.axis(c: Ctx) -> f32 {
+    if c.kx != 0.0 { return c.kx }
+    if !c.down || c.by_key { return 0.0 }
+    if c.px < 5.0 { -1.0 } else { 1.0 }
+}
+
+pub fn gold() -> kit.Rgba { kit.hex(kit.PLASMA) }
+pub fn gold_dark() -> kit.Rgba { kit.hex(0x9a5f12u32) }
+pub fn steel() -> kit.Rgba { kit.hex(kit.STEEL) }
+pub fn steel_dark() -> kit.Rgba { kit.hex(0x4c575cu32) }
+pub fn vein() -> kit.Rgba { kit.hex(0x3b5fb0u32) }
+pub fn vein_dark() -> kit.Rgba { kit.hex(0x16255cu32) }
+pub fn germ_skin() -> kit.Rgba { kit.hex(0x7d52acu32) }
+pub fn germ_dark() -> kit.Rgba { kit.hex(0x35195cu32) }
+
+/// Bone posts down both sides of the 10-wide field.
+pub fn Ctx.rails(mut c: Ctx, top: f32, bottom: f32) {
+    let y = (top + bottom) * 0.5
+    let h = (bottom - top) * 0.5
+    c.g.block(-0.09, y, 0.09, h, 0.0, 0.09, 0.0, bone(), bone_shade())
+    c.g.block(10.09, y, 0.09, h, 0.0, 0.09, 0.0, bone(), bone_shade())
+}
+
+/// Static walls matching `rails`, for games that use the physics world.
+pub fn Ctx.side_walls(mut c: Ctx, bounce: f32) {
+    let wall = kit.Body { bounce, mu: 0.2, ..kit.Body.block(-0.5, 6.0, 0.5, 30.0, 0.0) }
+    let _ = c.w.add(wall)
+    let _ = c.w.add(kit.Body { x: 10.5, ..wall })
+}
+
+/// Lives left, as red cells under the score.
+pub fn Ctx.lives(mut c: Ctx, n: u32, of: u32) {
+    for i in 0u32..of {
+        let x = 5.0 + (i.to_f32() - (of.to_f32() - 1.0) * 0.5) * 0.52
+        if i < n { c.g.cell(x, 0.42, 0.2, 0.2, 0.0, kit.hex(0xd01226u32), deep()) }
+        else { c.g.ring(x, 0.42, 0.19, 0.05, ink().fade(0.3)) }
+    }
+}
+
+/// Two eyes that look along `(lx, ly)`, each from -1 to 1.
+pub fn eyes(mut g: kit.Gfx, x: f32, y: f32, r: f32, lx: f32, ly: f32) {
+    for i in 0u32..2u32 {
+        let ex = x + (i.to_f32() - 0.5) * r * 2.3 + lx * r * 0.5
+        g.disc(ex, y + ly * r * 0.4, r, bone())
+        g.disc(ex + lx * r * 0.4, y + ly * r * 0.7, r * 0.5, ink())
+    }
+}
+
+/// A spiky virus. The one shape that always means trouble.
+pub fn germ(mut g: kit.Gfx, x: f32, y: f32, r: f32, a: f32) {
+    for i in 0u32..9u32 {
+        let (s, c) = std.f32.sin_cos(a + i.to_f32() * 0.6981)
+        g.line(x + c * r * 0.7, y + s * r * 0.7, x + c * r * 1.22, y + s * r * 1.22, r * 0.07, germ_dark())
+        g.disc(x + c * r * 1.25, y + s * r * 1.25, r * 0.16, kit.hex(0xa77fd0u32))
+    }
+    g.drop(x, y, r, r, 0.0, germ_skin(), germ_dark())
+    g.disc(x - r * 0.3, y - r * 0.02, r * 0.17, bone())
+    g.disc(x + r * 0.3, y - r * 0.02, r * 0.17, bone())
+    g.disc(x - r * 0.27, y + r * 0.03, r * 0.09, ink())
+    g.disc(x + r * 0.27, y + r * 0.03, r * 0.09, ink())
+}
+
+/// A liquid heart about `r` across each lobe, turned by `a`.
+pub fn heart(mut g: kit.Gfx, x: f32, y: f32, r: f32, a: f32) {
+    let (s, c) = std.f32.sin_cos(a)
+    for i in 0u32..7u32 {
+        let t = i.to_f32() / 6.0
+        let w = (1.0 - t) * 0.62
+        let py = (-0.34 + t * 1.25) * r
+        let q = (1.12 - 0.62 * t) * r
+        for side in 0u32..2u32 {
+            let px = if side == 0u32 { 0.0 - w * r } else { w * r }
+            g.blob(x + px * c - py * s, y + px * s + py * c, q, 0.0)
+        }
+    }
+}
+
+/// Plasma: always good to collect.
+pub fn plasma(mut g: kit.Gfx, x: f32, y: f32, r: f32) { g.drop(x, y, r, r, 0.0, gold(), gold_dark()) }
+pub fn red_cell(mut g: kit.Gfx, x: f32, y: f32, r: f32, a: f32) { g.cell(x, y, r, r, a, kit.hex(0xd01226u32), deep()) }
+
+/// A long bone with knuckles at both ends.
+pub fn bone_bar(mut g: kit.Gfx, ax: f32, ay: f32, bx: f32, by: f32, r: f32) {
+    let a = std.f32.atan2(by - ay, bx - ax)
+    let (s, c) = std.f32.sin_cos(a)
+    let half = std.f32.hypot(bx - ax, by - ay) * 0.5
+    for i in 0u32..2u32 {
+        let o = if i == 0u32 { r * 0.75 } else { 0.0 - r * 0.75 }
+        g.drop(ax - s * o, ay + c * o, r * 1.05, r * 1.05, 0.0, bone(), bone_shade())
+        g.drop(bx - s * o, by + c * o, r * 1.05, r * 1.05, 0.0, bone(), bone_shade())
+    }
+    g.block((ax + bx) * 0.5, (ay + by) * 0.5, half, r * 0.8, a, r * 0.5, 0.0, bone(), bone_shade())
+}
+
+/// Do two segments cross?
+pub fn crosses(ax: f32, ay: f32, bx: f32, by: f32, px: f32, py: f32, qx: f32, qy: f32) -> bool {
+    let d1 = (bx - ax) * (py - ay) - (by - ay) * (px - ax)
+    let d2 = (bx - ax) * (qy - ay) - (by - ay) * (qx - ax)
+    let d3 = (qx - px) * (ay - py) - (qy - py) * (ax - px)
+    let d4 = (qx - px) * (by - py) - (qy - py) * (bx - px)
+    d1 * d2 < 0.0 && d3 * d4 < 0.0
+}
+
+/// Distance from a point to a segment.
+pub fn seg_dist(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let dx = bx - ax
+    let dy = by - ay
+    let t = kit.clampf(((px - ax) * dx + (py - ay) * dy) / std.f32.max(0.0001, dx * dx + dy * dy), 0.0, 1.0)
+    std.f32.hypot(px - ax - dx * t, py - ay - dy * t)
+}
+
+/// Removes item `i` by moving the last one into its place.
+pub fn cut<T>(mut v: Vec<T>, i: u64) { try { let _ = v.swap_remove(i)? } catch { std.NotFound { .. } => {} } }
+
+/// Removes the first item and keeps the order.
+pub fn shift<T>(mut v: Vec<T>) { try { let _ = v.remove(0u64)? } catch { std.NotFound { .. } => {} } }

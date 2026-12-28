@@ -2,70 +2,21 @@
 namespace arcade
 
 @derive(Copy, Eq, Show)
-pub enum Kind { Clot, Transfusion, Goblet, Splatter, Burst, Artery }
-
-/// Everything the site says about a game.
-pub struct Info {
-    pub kind: Kind
-    pub slug: str
-    pub name: str
-    pub blurb: str
-    pub hint: str
-    pub unit: str
-}
-
-pub fn info(k: Kind) -> Info {
-    match k {
-        .Clot => Info { kind: k, slug: "clot", name: "Clot", unit: "",
-            blurb: "Drop cells into a jar. Matching cells fuse into bigger ones.",
-            hint: "Move to aim. Tap or let go to drop." },
-        .Transfusion => Info { kind: k, slug: "transfusion", name: "Transfusion", unit: "",
-            blurb: "Draw channels that carry blood from the bag to the vial.",
-            hint: "Draw a line. The bag opens when you let go." },
-        .Goblet => Info { kind: k, slug: "goblet", name: "Goblet", unit: "ml",
-            blurb: "The ceiling is dripping. Catch it, and try not to slosh.",
-            hint: "Move the cup under the drips." },
-        .Splatter => Info { kind: k, slug: "splatter", name: "Splatter", unit: "",
-            blurb: "Fling clots at a tower of bones and break every vial.",
-            hint: "Pull back anywhere, then let go." },
-        .Burst => Info { kind: k, slug: "burst", name: "Burst", unit: "",
-            blurb: "Bounce a white cell around and pop all the red blisters.",
-            hint: "Aim, then tap or let go to fire." },
-        .Artery => Info { kind: k, slug: "artery", name: "Artery", unit: "",
-            blurb: "Swing from valve to valve above a rising bloodstream.",
-            hint: "Hold to grab a valve. Let go to fly." },
-    }
-}
-
-pub fn all() -> [Kind; 6] { [Kind.Clot, Kind.Transfusion, Kind.Goblet, Kind.Splatter, Kind.Burst, Kind.Artery] }
-
-pub fn kind_of(slug: str) -> Option<Kind> {
-    for k in all() { if info(k).slug == slug { return .Some(k) } }
-    .None
-}
-
-@derive(Copy, Eq, Show)
 pub enum Msg { Down, Move, Up, Cancel, KeyDown, KeyUp, Again, Mute }
 
 @derive(Copy, Eq)
-struct Hud { score: u32, best: u32, over: bool, muted: bool, played: bool }
+struct Hud { score: u32, best: u32, over: bool, armed: bool, muted: bool, played: bool }
 
 pub struct State {
     pub kind: Kind
     pub c: Ctx
-    pub clot: Clot
-    pub pour: Pour
-    pub goblet: Goblet
-    pub splatter: Splatter
-    pub burst: Burst
-    pub artery: Artery
+    pub games: Games
     priv acc: f32
     priv played: bool
     priv ready: bool
     priv begun: bool
     /// Arrow keys held: left, right, up, down.
     priv keys: [bool; 4]
-    priv by_key: bool
     priv shown: Hud
     priv over_for: f32
 }
@@ -77,60 +28,33 @@ priv const R_MUTE: u32 = 4u32
 
 pub fn State.new(kind: Kind, seed: u32) -> State {
     State {
-        kind, c: Ctx.new(seed), clot: Clot.new(), pour: Pour.new(), goblet: Goblet.new(),
-        splatter: Splatter.new(), burst: Burst.new(), artery: Artery.new(),
-        acc: 0.0, played: false, ready: false, begun: false, keys: [false; 4], by_key: false,
-        shown: Hud { score: 0u32, best: 0u32, over: false, muted: false, played: false }, over_for: 0.0,
+        kind, c: Ctx.new(seed), games: Games.new(),
+        acc: 0.0, played: false, ready: false, begun: false, keys: [false; 4],
+        shown: Hud { score: 0u32, best: 0u32, over: false, armed: false, muted: false, played: false }, over_for: 0.0,
     }
 }
 
 pub fn State.start(mut s: State) {
-    match s.kind {
-        .Clot => s.clot.start(mut s.c),
-        .Transfusion => s.pour.start(mut s.c),
-        .Goblet => s.goblet.start(mut s.c),
-        .Splatter => s.splatter.start(mut s.c),
-        .Burst => s.burst.start(mut s.c),
-        .Artery => s.artery.start(mut s.c),
-    }
+    s.games.start(s.kind, mut s.c)
     s.over_for = 0.0
 }
 
 pub fn State.press(mut s: State) {
     s.c.down = true
-    match s.kind {
-        .Transfusion => s.pour.press(s.c),
-        .Splatter => s.splatter.press(s.c),
-        .Artery => s.artery.press(mut s.c),
-        .Clot | .Goblet | .Burst => {},
-    }
+    s.games.press(s.kind, mut s.c)
 }
 
 pub fn State.release(mut s: State) {
     if !s.c.down { return }
     s.c.down = false
-    if s.c.over { return }
-    match s.kind {
-        .Clot => s.clot.release(mut s.c),
-        .Transfusion => s.pour.release(s.c),
-        .Splatter => s.splatter.release(mut s.c),
-        .Burst => s.burst.release(mut s.c),
-        .Artery => s.artery.release(mut s.c),
-        .Goblet => {},
-    }
+    if !s.c.over { s.games.release(s.kind, mut s.c) }
 }
 
 /// One fixed physics step.
 pub fn State.step(mut s: State) {
     s.c.t += DT
-    match s.kind {
-        .Clot => s.clot.step(mut s.c),
-        .Transfusion => s.pour.step(mut s.c),
-        .Goblet => s.goblet.step(mut s.c),
-        .Splatter => s.splatter.step(mut s.c),
-        .Burst => s.burst.step(mut s.c),
-        .Artery => s.artery.step(mut s.c),
-    }
+    s.c.shake = std.f32.max(0.0, s.c.shake - s.c.shake * 9.0 * DT - 0.0004)
+    s.games.step(s.kind, mut s.c)
 }
 
 /// World size each game is laid out in.
@@ -142,25 +66,20 @@ pub fn State.fit(mut s: State) {
             s.c.g.fit(10.0, 10.0, top)
             s.c.g.oy -= 2.4 * s.c.g.scale
         }
-        .Artery => { s.c.g.fit(9.0, 10.8, 40.0); s.artery.camera(mut s.c.g) }
+        .Artery => { s.c.g.fit(9.0, 10.8, 40.0); s.games.artery.camera(mut s.c.g) }
         .Goblet => s.c.g.fit(10.0, 12.9, 40.0),
-        .Clot | .Transfusion | .Burst => s.c.g.fit(10.2, 13.7, top),
+        _ => s.c.g.fit(10.4, 13.7, top),
     }
+    s.c.g.ox += s.c.shake * s.c.g.scale * std.f32.sin(s.c.t * 71.0)
+    s.c.g.oy += s.c.shake * s.c.g.scale * std.f32.sin(s.c.t * 83.0 + 1.0)
 }
 
 priv fn State.paint(mut s: State, mut cmds: web.Cmds<Msg>) {
     s.fit()
     s.c.g.time = s.c.t
     s.c.g.begin()
-    match s.kind {
-        .Clot => s.clot.draw(mut s.c),
-        .Transfusion => s.pour.draw(mut s.c),
-        .Goblet => s.goblet.draw(mut s.c),
-        .Splatter => s.splatter.draw(mut s.c),
-        .Burst => s.burst.draw(mut s.c),
-        .Artery => s.artery.draw(mut s.c),
-    }
-    if s.by_key && !s.c.over && !(s.kind is .Artery) {
+    s.games.draw(s.kind, mut s.c)
+    if s.c.by_key && !s.c.over && info(s.kind).cursor {
         s.c.g.over_liquid()
         s.c.g.ring(s.c.px, s.c.py, 0.26, 0.06, ink())
         s.c.g.disc(s.c.px, s.c.py, 0.05, ink())
@@ -170,6 +89,7 @@ priv fn State.paint(mut s: State, mut cmds: web.Cmds<Msg>) {
 
 priv fn State.steer(mut s: State, dt: f32) {
     let v = 7.5 * dt
+    s.c.kx = (if s.keys[1] { 1.0 } else { 0.0 }) - (if s.keys[0] { 1.0 } else { 0.0 })
     if s.keys[0] { s.c.px -= v }
     if s.keys[1] { s.c.px += v }
     if s.keys[2] { s.c.py -= v }
@@ -181,7 +101,7 @@ priv fn State.steer(mut s: State, dt: f32) {
 }
 
 priv fn State.hud(s: State) -> Hud {
-    Hud { score: s.c.score, best: s.c.best, over: s.c.over && s.over_for > 0.7, muted: s.c.sfx.muted, played: s.played }
+    Hud { score: s.c.score, best: s.c.best, over: s.c.over && s.over_for > 0.7, armed: s.over_for > 1.15, muted: s.c.sfx.muted, played: s.played }
 }
 
 pub fn init(mut s: State, mut cmds: web.Cmds<Msg>) {
@@ -224,7 +144,7 @@ priv fn State.frame(mut s: State, f: web.FrameEvent, mut cmds: web.Cmds<Msg>) ->
     s.c.sfx.flush<Msg>(dt, mut cmds)
     let h = s.hud()
     if h == s.shown { return false }
-    if h.over && !s.shown.over { cmds.focus_sel("#again") }
+    if h.armed && !s.shown.armed { cmds.focus_sel("#again") }
     s.shown = h
     true
 }
@@ -251,7 +171,7 @@ pub fn notify(mut s: State, kind: u32, req: u32, payload: str, mut cmds: web.Cmd
 
 priv fn State.point(mut s: State, ev: web.Event) -> web.PointerEvent {
     let p = web.PointerEvent.parse(ev.value)
-    s.by_key = false
+    s.c.by_key = false
     s.c.px = s.c.g.world_x(p.x.to_f32())
     s.c.py = s.c.g.world_y(p.y.to_f32())
     p
@@ -282,19 +202,19 @@ pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -
             s.release()
             false
         }
-        .Cancel => { s.c.down = false; if s.kind is .Artery { s.artery.release(mut s.c) }; false }
+        .Cancel => { s.c.down = false; if s.kind is .Artery { s.games.artery.release(mut s.c) }; false }
         .KeyDown => {
             let k = web.KeyEvent.parse(ev.value)
             if k.mods & (web.MOD_CTRL | web.MOD_META | web.MOD_ALT) != 0u32 { return false }
             if arrow(k.key) is .Some(i) {
                 cmds.prevent_default()
                 s.keys[i] = true
-                s.by_key = true
+                s.c.by_key = true
             } else if k.key == " " || k.key == "Enter" {
                 cmds.prevent_default()
                 if k.repeat { return false }
                 s.c.sfx.unlock()
-                s.by_key = true
+                s.c.by_key = true
                 s.played = true
                 s.press()
             } else if k.key == "r" { s.start() }
@@ -319,6 +239,13 @@ pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -
             true
         }
     }
+}
+
+/// The game after this one, wrapping at the end of the list.
+priv fn next_game(k: Kind) -> Kind {
+    let list = all()
+    for i in 0..GAMES { if list[i] == k { return list[(i + 1u64) % GAMES] } }
+    k
 }
 
 priv fn icon(mut v: web.View<Msg>, d: str) {
@@ -380,7 +307,8 @@ pub fn draw(s: State, mut v: web.View<Msg>) {
         if h.over {
             v.div { v =>
                 v.key("over")
-                v.class("over")
+                // The buttons wake up a moment later, so a frantic last tap does not press one.
+                v.class(if h.armed { "over" } else { "over asleep" })
                 v.role("status")
                 v.h2 { v => v.text(s.c.title) }
                 v.p { v =>
@@ -393,6 +321,8 @@ pub fn draw(s: State, mut v: web.View<Msg>) {
                     v.on_click(.Again)
                     v.text("Play again")
                 }
+                let up = info(next_game(s.kind))
+                v.a("../${up.slug}/") { v => v.class("next"); v.text("Next: ${up.name}") }
             }
         }
     }

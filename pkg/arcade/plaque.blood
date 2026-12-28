@@ -1,0 +1,134 @@
+/// Plaque: bounce a white cell off the bone and scrub the artery clean.
+namespace arcade
+
+priv const PQ_COLS: u32 = 8u32
+priv const PQ_ROWS: u32 = 7u32
+priv const PQ_Y: f32 = 11.6
+priv const PQ_R: f32 = 0.26
+
+pub struct Plaque {
+    priv hp: Vec<u32>
+    priv x: f32, priv y: f32
+    priv vx: f32, priv vy: f32
+    priv pad: f32
+    priv held: bool
+    priv lives: u32
+    priv level: u32
+    priv combo: u32
+    priv left: u32
+}
+
+pub fn Plaque.new() -> Plaque {
+    Plaque { hp: [], x: 5.0, y: 11.0, vx: 0.0, vy: 0.0, pad: 5.0, held: true, lives: 3u32, level: 0u32, combo: 0u32, left: 0u32 }
+}
+
+priv fn Plaque.lay(mut s: Plaque) {
+    s.hp.clear()
+    s.left = 0u32
+    for r in 0u32..PQ_ROWS {
+        for k in 0u32..PQ_COLS {
+            let m = s.level % 4u32
+            let on = if m == 0u32 { r > 0u32 && r < 6u32 }
+                else if m == 1u32 { (r + k) % 2u32 == 0u32 }
+                else if m == 2u32 { k != 3u32 && k != 4u32 }
+                else { r <= k && r <= 7u32 - k || r == 6u32 }
+            let v = if !on { 0u32 } else if r == 1u32 || m == 3u32 && r == 6u32 { 2u32 } else { 1u32 }
+            if v > 0u32 { s.left += 1u32 }
+            s.hp.push(v)
+        }
+    }
+    s.held = true
+}
+
+pub fn Plaque.start(mut s: Plaque, mut c: Ctx) {
+    c.open(kit.SCENE_ARTERY, 14.0)
+    // The paddle is a real body so liquid splashes off it.
+    let _ = c.w.add(kit.Body.block(5.0, PQ_Y, 1.15, 0.18, 0.0))
+    s.lives = 3u32
+    s.level = 0u32
+    s.combo = 0u32
+    s.pad = 5.0
+    s.lay()
+}
+
+pub fn Plaque.release(mut s: Plaque, mut c: Ctx) {
+    if !s.held { return }
+    s.held = false
+    let v = 7.6 + s.level.to_f32() * 0.5
+    s.vx = v * 0.45
+    s.vy = 0.0 - v * 0.89
+    c.sfx.play(kit.SFX_DRIP, 0.5, 0.9)
+}
+
+pub fn Plaque.step(mut s: Plaque, mut c: Ctx) {
+    if !c.over { s.pad = kit.ease(s.pad, kit.clampf(c.px, 1.15, 8.85), 30.0, DT) }
+    c.w.bodies[0].x = s.pad
+    c.flow()
+    if c.over { return }
+    if s.held { s.x = s.pad; s.y = PQ_Y - 0.18 - PQ_R; return }
+    s.x += s.vx * DT
+    s.y += s.vy * DT
+    if s.x < PQ_R { s.x = PQ_R; s.vx = std.f32.abs(s.vx) }
+    if s.x > 10.0 - PQ_R { s.x = 10.0 - PQ_R; s.vx = 0.0 - std.f32.abs(s.vx) }
+    if s.y < 0.9 + PQ_R { s.y = 0.9 + PQ_R; s.vy = std.f32.abs(s.vy) }
+    if s.vy > 0.0 && s.y > PQ_Y - 0.18 - PQ_R && s.y < PQ_Y + 0.2 && std.f32.abs(s.x - s.pad) < 1.15 + PQ_R {
+        let v = std.f32.min(13.0, std.f32.hypot(s.vx, s.vy) + 0.12)
+        let a = kit.clampf((s.x - s.pad) / 1.15, -1.0, 1.0) * 1.05
+        s.vx = v * std.f32.sin(a)
+        s.vy = 0.0 - v * std.f32.cos(a)
+        s.combo = 0u32
+        c.sfx.play(kit.SFX_THUD, 0.5, 1.4)
+    }
+    // Only the bricks around the ball can touch it.
+    let r0 = std.f32.floor((s.y - 1.7) / 0.62).to_i32()
+    let k0 = std.f32.floor(s.x / 1.25).to_i32()
+    for r in (r0 - 1i32)..=(r0 + 1i32) {
+        for k in (k0 - 1i32)..=(k0 + 1i32) {
+            if r < 0i32 || k < 0i32 || r >= PQ_ROWS.to_i32() || k >= PQ_COLS.to_i32() { continue }
+            let i = (r * PQ_COLS.to_i32() + k).to_u64()
+            if s.hp[i] == 0u32 { continue }
+            let bx = k.to_f32() * 1.25 + 0.625
+            let by = r.to_f32() * 0.62 + 2.01
+            let ox = 0.6 + PQ_R - std.f32.abs(s.x - bx)
+            let oy = 0.28 + PQ_R - std.f32.abs(s.y - by)
+            if ox <= 0.0 || oy <= 0.0 { continue }
+            if ox < oy { s.vx = if s.x < bx { 0.0 - std.f32.abs(s.vx) } else { std.f32.abs(s.vx) } }
+            else { s.vy = if s.y < by { 0.0 - std.f32.abs(s.vy) } else { std.f32.abs(s.vy) } }
+            s.hp[i] -= 1u32
+            if s.hp[i] > 0u32 { c.sfx.play(kit.SFX_CLINK, 0.5, 0.7); return }
+            s.left -= 1u32
+            s.combo += 1u32
+            c.score += 5u32 * std.num.min(s.combo, 8u32)
+            c.splash(bx, by, 0.32, if r % 2i32 == 0i32 { 1.0 } else { 0.0 })
+            if s.left == 0u32 { s.level += 1u32; c.score += 100u32; s.lay(); c.ping(12u32) }
+            return
+        }
+    }
+    if s.y > 12.7 {
+        c.splash(s.x, 12.5, 0.9, 0.0)
+        c.wave.kick(s.x, -9.0)
+        s.lives -= 1u32
+        s.held = true
+        if s.lives == 0u32 { c.lose("The artery won") }
+    }
+}
+
+pub fn Plaque.draw(s: Plaque, mut c: Ctx) {
+    c.pool(12.7)
+    c.rails(0.7, 12.9)
+    c.lives(s.lives, 3u32)
+    for i in 0..s.hp.len() {
+        if s.hp[i] == 0u32 { continue }
+        let r = i.to_u32() / PQ_COLS
+        let k = i.to_u32() % PQ_COLS
+        let x = k.to_f32() * 1.25 + 0.625
+        let y = r.to_f32() * 0.62 + 2.01
+        if s.hp[i] > 1u32 { c.g.block(x, y, 0.58, 0.27, 0.0, 0.12, 0.0, bone(), bone_shade()) }
+        else if r % 2u32 == 0u32 { c.g.block(x, y, 0.58, 0.27, 0.0, 0.18, 0.0, gold(), kit.hex(0xb9801fu32)) }
+        else { c.g.block(x, y, 0.58, 0.27, 0.0, 0.18, 0.0, kit.hex(0xc91226u32), deep()) }
+    }
+    c.g.fluid(c.f)
+    c.g.over_liquid()
+    bone_bar(mut c.g, s.pad - 0.95, PQ_Y, s.pad + 0.95, PQ_Y, 0.2)
+    if !c.over { white_cell(mut c.g, s.x, s.y, PQ_R + 0.03, s.x) }
+}

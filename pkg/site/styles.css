@@ -17,8 +17,8 @@
 *, *::before, *::after { box-sizing: border-box; }
 html { background: var(--porcelain); color: var(--ink); -webkit-text-size-adjust: 100%; }
 body { margin: 0; font: 500 1.0625rem/1.5 "Figtree", system-ui, sans-serif; }
-h1, h2, p { margin: 0; }
-h1, h2 { font-family: var(--display); font-weight: 400; line-height: 1; }
+h1, h2, h3, p { margin: 0; }
+h1, h2, h3 { font-family: var(--display); font-weight: 400; line-height: 1; }
 a { color: inherit; }
 svg { display: block; fill: currentColor; }
 ::selection { background: var(--blood); color: var(--bone); }
@@ -45,22 +45,26 @@ svg { display: block; fill: currentColor; }
 .rest { font-size: clamp(2.6rem, 8.2vw, 6.4rem); }
 .lede { margin-top: .9rem; max-width: 34ch; font-size: clamp(1.1rem, 1.6vw, 1.3rem); line-height: 1.4; }
 
-.games {
-  max-width: 84rem;
-  margin: 0 auto;
-  padding: 0 var(--gutter) clamp(4rem, 9vw, 8rem);
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr));
-  gap: clamp(2rem, 4vw, 3.25rem) clamp(1.25rem, 2.6vw, 2.25rem);
-}
+.jump { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem 1.4rem; margin-top: 1.5rem; }
+.jump a { padding: .6rem 0; font-weight: 700; text-underline-offset: .25em; text-decoration-thickness: 2px; text-decoration-color: rgb(184 5 24 / .45); }
+.jump a:hover { color: var(--blood); text-decoration-color: currentColor; }
+.jump a.lucky { display: inline-grid; place-items: center; min-height: 48px; text-decoration: none; margin-right: .3rem; padding: 0 1.5rem .1rem; border-radius: 2rem; background: var(--blood); color: var(--bone); box-shadow: inset -3px -5px 0 rgb(90 2 16 / .65), inset 4px 5px 0 -1px rgb(255 255 255 / .28); }
+.jump a.lucky:hover { background: #d3091f; }
+.jump a.lucky:active { translate: 0 2px; }
+
+.games { max-width: 84rem; margin: 0 auto; padding: 0 var(--gutter) clamp(4rem, 9vw, 8rem); display: grid; gap: clamp(3rem, 6vw, 5rem); }
+.games h2 { font-size: clamp(2.4rem, 4.6vw, 3.6rem); color: var(--blood); }
+.games section { scroll-margin-top: 1.5rem; }
+.shelf { margin-top: 1.3rem; display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); gap: 2.2rem clamp(1rem, 2vw, 1.75rem); }
 .card { display: block; text-decoration: none; border-radius: 1.5rem; }
 .shot { position: relative; border-radius: 1.5rem; overflow: hidden; background: #cfd4d2; box-shadow: 0 .6rem 1.4rem -0.6rem rgb(36 2 6 / .38); }
 .shot img { display: block; width: 100%; height: auto; aspect-ratio: 4 / 3; object-fit: cover; }
 .drips { position: absolute; inset: 0 0 auto; width: 100%; height: 36%; color: var(--blood-wet); transform-origin: top; transform: scaleY(.42); transition: transform 1.1s cubic-bezier(.3, .9, .3, 1); }
 .card:hover .drips, .card:focus-visible .drips { transform: scaleY(1.15); }
-.card h2 { margin-top: 1rem; font-size: 1.9rem; }
-.card:hover h2, .card:focus-visible h2 { color: var(--blood); }
-.card p { margin-top: .3rem; max-width: 36ch; }
+.card h3 { margin-top: .8rem; font-size: 1.5rem; }
+.card:hover h3, .card:focus-visible h3 { color: var(--blood); }
+.card p { margin-top: .25rem; font-size: 1rem; line-height: 1.4; }
+.card .top { font-weight: 700; color: var(--blood); }
 
 .foot { position: relative; padding: clamp(5rem, 10vw, 7rem) var(--gutter) 9rem; background: linear-gradient(var(--blood-wet), #4a000b); color: var(--bone); }
 .swell { position: absolute; inset: auto 0 calc(100% - 1px); width: 100%; height: clamp(1.6rem, 4vw, 3.6rem); color: var(--blood-wet); }
@@ -92,9 +96,11 @@ svg { display: block; fill: currentColor; }
 
 .hint { position: absolute; z-index: 2; left: 50%; bottom: max(26px, env(safe-area-inset-bottom)); translate: -50% 0; width: max-content; max-width: calc(100% - 2rem); padding: .55rem 1.1rem; border-radius: 2rem; background: var(--bone); font-weight: 700; text-align: center; pointer-events: none; }
 .over { position: absolute; z-index: 4; left: 50%; top: 46%; translate: -50% -50%; width: min(23rem, calc(100% - 2rem)); padding: 2.1rem 1.5rem 1.8rem; border-radius: 2rem; background: var(--blood-wet); color: var(--bone); text-align: center; box-shadow: inset -6px -9px 0 rgb(60 0 10 / .6), inset 7px 8px 0 -2px rgb(255 255 255 / .16), 0 1.4rem 2.4rem -1rem rgb(36 2 6 / .6); animation: well .5s cubic-bezier(.2, 1.3, .4, 1); }
+.over.asleep { pointer-events: none; }
 .over h2 { font-size: 2.1rem; text-wrap: balance; }
 .over p { margin: .6rem 0 1.3rem; font-weight: 600; }
 .again { display: inline-block; border: 0; border-radius: 2rem; padding: .8rem 1.7rem; background: var(--bone); color: var(--ink); font: 700 1.05rem/1.2 "Figtree", system-ui, sans-serif; text-decoration: none; cursor: pointer; }
+.next { display: block; width: max-content; margin: 1rem auto 0; padding: .3rem .6rem; font-weight: 700; text-underline-offset: .2em; text-decoration-thickness: 2px; }
 .again:hover { background: #fff; }
 .over :focus-visible { outline-color: var(--plasma); }
 @keyframes well { from { opacity: 0; scale: .7 .5; } }
@@ -108,6 +114,11 @@ svg { display: block; fill: currentColor; }
 
 @media (max-width: 40rem) {
   .bar h1 { display: none; }
+  .jump a.lucky { width: 100%; margin: 0; }
+  .shelf { grid-template-columns: 1fr 1fr; gap: 1.5rem .9rem; }
+  .shot, .card { border-radius: 1.1rem; }
+  .card h3 { margin-top: .6rem; font-size: 1.25rem; }
+  .card p:not(.top) { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   .drips { transition: none; }

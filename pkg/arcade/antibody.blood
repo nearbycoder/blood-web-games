@@ -1,0 +1,118 @@
+/// Antibody: the heart is under attack. Point and fire white cells at the germs.
+namespace arcade
+
+@derive(Copy)
+priv struct Bug { x: f32, y: f32, r: f32, v: f32, hp: u32, a: f32 }
+@derive(Copy)
+priv struct Shot { x: f32, y: f32, vx: f32, vy: f32 }
+
+pub struct Antibody {
+    priv bugs: Vec<Bug>
+    priv shots: Vec<Shot>
+    priv hp: u32
+    priv wait: f32
+    priv next: f32
+    priv hurt: f32
+    priv ang: f32
+}
+
+priv const AB_X: f32 = 5.0
+priv const AB_Y: f32 = 6.7
+
+pub fn Antibody.new() -> Antibody { Antibody { bugs: [], shots: [], hp: 5u32, wait: 0.0, next: 0.5, hurt: 0.0, ang: -1.57 } }
+
+pub fn Antibody.start(mut s: Antibody, mut c: Ctx) {
+    c.open(kit.SCENE_ARTERY, 7.0)
+    s.bugs.clear()
+    s.shots.clear()
+    s.hp = 5u32
+    s.wait = 0.0
+    s.next = 0.5
+    s.hurt = 0.0
+}
+
+pub fn Antibody.step(mut s: Antibody, mut c: Ctx) {
+    c.flow()
+    s.hurt = std.f32.max(0.0, s.hurt - DT)
+    s.wait -= DT
+    if c.over { return }
+    s.ang = std.f32.atan2(c.py - AB_Y, c.px - AB_X)
+    let (sn, cs) = std.f32.sin_cos(s.ang)
+    if c.down && s.wait <= 0.0 {
+        s.wait = 0.17
+        s.shots.push(Shot { x: AB_X + cs * 1.2, y: AB_Y + sn * 1.2, vx: cs * 13.0, vy: sn * 13.0 })
+        c.sfx.play(kit.SFX_DRIP, 0.3, 1.4)
+    }
+    s.next -= DT
+    if s.next <= 0.0 {
+        s.next = std.f32.max(0.32, 1.25 - c.t * 0.012)
+        let (a, b) = std.f32.sin_cos(c.rng.range(0.0, std.f32.TAU))
+        let big = c.t > 14.0 && c.rng.below(5u32) == 0u32
+        s.bugs.push(Bug { x: AB_X + b * 8.2, y: AB_Y + a * 8.2, r: if big { 0.72 } else { c.rng.range(0.34, 0.46) }, v: (if big { 0.75 } else { c.rng.range(1.0, 1.7) }) * (1.0 + c.t * 0.006), hp: if big { 5u32 } else { 1u32 }, a: c.rng.range(0.0, 6.0) })
+    }
+    let k: u64 = 0u64
+    while k < s.shots.len() {
+        let p: Shot = s.shots[k]
+        s.shots[k].x += p.vx * DT
+        s.shots[k].y += p.vy * DT
+        let gone = std.f32.abs(p.x - AB_X) > 9.0 || std.f32.abs(p.y - AB_Y) > 9.0
+        let i: u64 = 0u64
+        while !gone && i < s.bugs.len() {
+            let b: Bug = s.bugs[i]
+            if std.f32.hypot(b.x - p.x, b.y - p.y) < b.r + 0.24 {
+                gone = true
+                s.bugs[i].hp -= 1u32
+                s.bugs[i].x += p.vx * 0.018
+                s.bugs[i].y += p.vy * 0.018
+                if b.hp == 1u32 {
+                    c.score += if b.r > 0.6 { 10u32 } else { 2u32 }
+                    c.splash(b.x, b.y, b.r, 0.0)
+                    cut(mut s.bugs, i)
+                } else { c.sfx.play(kit.SFX_THUD, 0.5, 1.8); c.f.burst(mut c.rng, p.x, p.y, 0.1, 4u32, 0.0, 0.0, 3.0, 0.0, 0.7) }
+            }
+            i += 1u64
+        }
+        if gone { cut(mut s.shots, k) } else { k += 1u64 }
+    }
+    let i: u64 = 0u64
+    while i < s.bugs.len() {
+        let b: Bug = s.bugs[i]
+        let dx = AB_X - b.x
+        let dy = AB_Y - b.y
+        let d = std.f32.max(0.01, std.f32.hypot(dx, dy))
+        // A little weave, so they do not come in dead straight.
+        let w = std.f32.sin(c.t * 2.5 + b.a) * 0.55
+        s.bugs[i].x += (dx / d - dy / d * w) * b.v * DT
+        s.bugs[i].y += (dy / d + dx / d * w) * b.v * DT
+        if d < 1.05 + b.r {
+            c.splash(b.x, b.y, 0.9, 0.0)
+            s.hurt = 0.4
+            s.hp -= 1u32
+            cut(mut s.bugs, i)
+            if s.hp == 0u32 { c.splash(AB_X, AB_Y, 1.5, 0.0); c.lose("Infected"); return }
+        } else { i += 1u64 }
+    }
+}
+
+pub fn Antibody.draw(s: Antibody, mut c: Ctx) {
+    c.pool(13.0)
+    c.lives(s.hp, 5u32)
+    for i in 0..s.shots.len() { white_cell(mut c.g, s.shots[i].x, s.shots[i].y, 0.22, c.t * 8.0) }
+    for i in 0..s.bugs.len() {
+        let b: Bug = s.bugs[i]
+        c.g.glow(b.x + 0.08, b.y + 0.16, b.r * 1.5, ink().fade(0.2))
+        germ(mut c.g, b.x, b.y, b.r, b.a + c.t)
+    }
+    if !c.over {
+        let beat = std.f32.pow(std.f32.max(0.0, std.f32.sin(c.t * 6.0)), 6.0) * 0.08 + s.hurt * 0.25
+        heart(mut c.g, AB_X, AB_Y, 0.78 * (1.0 + beat), 0.0)
+        let (sn, cs) = std.f32.sin_cos(s.ang)
+        for i in 0u32..4u32 { c.g.blob(AB_X + cs * (0.6 + i.to_f32() * 0.17), AB_Y + sn * (0.6 + i.to_f32() * 0.17), 0.42 - i.to_f32() * 0.05, 0.0) }
+    }
+    c.g.fluid(c.f)
+    c.g.over_liquid()
+    if !c.over {
+        eyes(mut c.g, AB_X, AB_Y - 0.12, 0.16, std.f32.cos(s.ang), std.f32.sin(s.ang))
+        c.g.ring(c.px, c.py, 0.3, 0.06, ink().fade(0.6))
+    }
+}

@@ -1,0 +1,134 @@
+/// Face-Off: air hockey. Keep the cell out of your goal; the other side gets quicker each time you score.
+namespace arcade
+
+priv const FO_L: f32 = 0.45
+priv const FO_R: f32 = 9.55
+priv const FO_T: f32 = 1.1
+priv const FO_B: f32 = 12.5
+priv const FO_GOAL: f32 = 1.9
+
+pub struct Faceoff {
+    priv ax: f32, priv ay: f32
+    priv lost: u32
+    priv wait: f32
+    priv side: f32
+    priv stuck: f32
+    priv flash: f32
+    priv mood: f32
+}
+
+pub fn Faceoff.new() -> Faceoff { Faceoff { ax: 5.0, ay: 2.6, lost: 0u32, wait: 0.0, side: 1.0, stuck: 0.0, flash: 0.0, mood: 0.0 } }
+
+pub fn Faceoff.start(mut s: Faceoff, mut c: Ctx) {
+    c.open(kit.SCENE_STEEL, 0.0)
+    // 0 puck, 1 you, 2 them, then the table edge with a gap for each goal.
+    let _ = c.w.add(kit.Body { tag: 1u32, bounce: 0.85, mu: 0.05, drag: 0.12, ..kit.Body.circle(5.0, 6.8, 0.42, 0.7) })
+    let _ = c.w.add(kit.Body { bounce: 0.5, mu: 0.05, ..kit.Body.circle(5.0, 10.6, 0.68, 0.0) })
+    let _ = c.w.add(kit.Body { bounce: 0.5, mu: 0.05, ..kit.Body.circle(5.0, 2.9, 0.68, 0.0) })
+    let edge = kit.Body { bounce: 0.85, mu: 0.02, ..kit.Body.block(FO_L - 0.5, 6.8, 0.5, 7.5, 0.0) }
+    let _ = c.w.add(edge)
+    let _ = c.w.add(kit.Body { x: FO_R + 0.5, ..edge })
+    for i in 0u32..4u32 {
+        let x: f32 = if i % 2u32 == 0u32 { 5.0 - FO_GOAL - 2.0 } else { 5.0 + FO_GOAL + 2.0 }
+        let y: f32 = if i < 2u32 { FO_T - 0.5 } else { FO_B + 0.5 }
+        let _ = c.w.add(kit.Body { bounce: 0.85, mu: 0.02, ..kit.Body.block(x, y, 2.0, 0.5, 0.0) })
+    }
+    s.lost = 0u32
+    s.wait = 0.8
+    s.side = 1.0
+    s.flash = 0.0
+    s.serve(mut c)
+}
+
+priv fn Faceoff.serve(mut s: Faceoff, mut c: Ctx) {
+    c.w.bodies[0].x = 5.0
+    c.w.bodies[0].y = 6.8 + s.side * 1.6
+    c.w.bodies[0].vx = 0.0
+    c.w.bodies[0].vy = 0.0
+    s.stuck = 0.0
+}
+
+/// Moves a mallet toward a point, carrying its speed into the hit.
+priv fn fo_push(mut c: Ctx, i: u64, gx: f32, gy: f32, top: f32) {
+    let b: kit.Body = c.w.bodies[i]
+    let vx = (gx - b.x) * 28.0
+    let vy = (gy - b.y) * 28.0
+    let v = std.f32.max(0.001, std.f32.hypot(vx, vy))
+    let k = std.f32.min(1.0, top / v)
+    c.w.bodies[i].vx = vx * k
+    c.w.bodies[i].vy = vy * k
+}
+
+pub fn Faceoff.step(mut s: Faceoff, mut c: Ctx) {
+    s.flash = kit.ease(s.flash, 0.0, 3.0, DT)
+    let p: kit.Body = c.w.bodies[0]
+    if !c.over { fo_push(mut c, 1u64, kit.clampf(c.px, FO_L + 0.7, FO_R - 0.7), kit.clampf(c.py, 7.5, FO_B - 0.75), 26.0) } else { fo_push(mut c, 1u64, 5.0, 10.6, 4.0) }
+    // Their plan: guard the goal line, and strike when the puck is slow or close.
+    let skill = std.f32.min(1.0, 0.08 + c.score.to_f32() * 0.075)
+    s.mood += DT
+    let gx = kit.clampf(5.0 + (p.x - 5.0) * (0.3 + 0.35 * skill) + (0.9 - 0.6 * skill) * std.f32.sin(s.mood * 1.7), 3.2, 6.8)
+    let gy: f32 = 2.2
+    if p.y < 6.4 && p.y > c.w.bodies[2].y - 0.2 && (p.vy > -5.0 - 5.0 * skill) { gx = p.x + kit.clampf((p.x - 5.0) * 0.12, -0.3, 0.3); gy = p.y - 0.25 }
+    fo_push(mut c, 2u64, kit.clampf(gx, FO_L + 0.7, FO_R - 0.7), kit.clampf(gy, FO_T + 0.75, 6.0), 3.0 + 9.7 * skill)
+    c.w.step(DT)
+    c.f.step(mut c.w, DT)
+    let _ = c.sink()
+    for i in 0..c.f.len() { c.f.vx[i] *= 0.98; c.f.vy[i] *= 0.98 }
+    if s.wait > 0.0 { s.wait -= DT; if s.wait > 0.0 { c.w.bodies[0].vx = 0.0; c.w.bodies[0].vy = 0.0 } }
+    let q: kit.Body = c.w.bodies[0]
+    if q.hit > 0.35 {
+        c.sfx.play(kit.SFX_CLINK, std.f32.min(0.7, 0.15 + q.hit * 0.12), 0.5)
+        c.f.burst(mut c.rng, q.x, q.y, 0.3, std.num.min(12u32, 3u32 + (q.hit * 3.0).to_u32()), 0.0, 0.0, 3.0, 0.0, 0.7)
+    }
+    let v = q.speed()
+    if v > 17.0 { c.w.bodies[0].vx *= 17.0 / v; c.w.bodies[0].vy *= 17.0 / v }
+    // Off the sides in the goal mouth, keep it on the table.
+    s.stuck = if v < 0.4 && s.wait <= 0.0 && q.y < 7.0 { s.stuck + DT } else { 0.0 }
+    if s.stuck > 2.5 { c.w.bodies[0].vy = 3.0; s.stuck = 0.0 }
+    if c.over { return }
+    if q.y < FO_T - 0.6 {
+        c.score += 1u32
+        s.flash = 1.0
+        s.side = -1.0
+        s.wait = 0.9
+        c.splash(q.x, FO_T, 1.4, 1.0)
+        c.ping(c.score + 3u32)
+        s.serve(mut c)
+    } else if q.y > FO_B + 0.6 {
+        s.lost += 1u32
+        s.flash = -1.0
+        s.side = 1.0
+        s.wait = 0.9
+        c.splash(q.x, FO_B, 1.4, 0.0)
+        if s.lost >= 5u32 { c.w.bodies[0].y = 6.8; c.w.bodies[0].vy = 0.0; c.lose("They scored five") } else { s.serve(mut c) }
+    } else if q.x < FO_L - 0.4 || q.x > FO_R + 0.4 { s.wait = 0.5; s.serve(mut c) }
+}
+
+pub fn Faceoff.draw(s: Faceoff, mut c: Ctx) {
+    c.pool(13.2)
+    let mid = (FO_T + FO_B) * 0.5
+    c.g.block(5.0, mid, 5.0, (FO_B - FO_T) * 0.5 + 0.42, 0.0, 0.7, 0.0, bone(), bone_shade())
+    c.g.block(5.0, mid, (FO_R - FO_L) * 0.5, (FO_B - FO_T) * 0.5, 0.0, 0.45, 0.0, kit.hex(0xfaf8f2u32), kit.hex(0xe4ddceu32).fade(0.0))
+    let line = blood().fade(0.35)
+    c.g.block(5.0, mid, (FO_R - FO_L) * 0.5, 0.05, 0.0, 0.0, 0.0, line, line.fade(0.0))
+    c.g.ring(5.0, mid, 1.5, 0.1, line)
+    c.g.ring(5.0, FO_T, 2.3, 0.08, line)
+    c.g.ring(5.0, FO_B, 2.3, 0.08, line)
+    c.g.block(5.0, FO_T - 0.24, 5.0, 0.22, 0.0, 0.2, 0.0, bone(), bone_shade())
+    c.g.block(5.0, FO_B + 0.24, 5.0, 0.22, 0.0, 0.2, 0.0, bone(), bone_shade())
+    c.g.block(5.0, FO_T - 0.2, FO_GOAL, 0.2, 0.0, 0.1, 0.0, ink(), ink().fade(0.0))
+    c.g.block(5.0, FO_B + 0.2, FO_GOAL, 0.2, 0.0, 0.1, 0.0, ink(), ink().fade(0.0))
+    for i in 0u32..5u32 { let x = 5.0 + (i.to_f32() - 2.0) * 0.5; if i < 5u32 - s.lost { red_cell(mut c.g, x, 0.36, 0.19, 0.0) } else { c.g.ring(x, 0.36, 0.18, 0.05, ink().fade(0.3)) } }
+    for i in 1u64..3u64 {
+        let b: kit.Body = c.w.bodies[i]
+        let mine = i == 1u64
+        c.g.glow(b.x + 0.12, b.y + 0.28, 1.05, ink().fade(0.35))
+        c.g.drop(b.x, b.y, 0.72, 0.72, 0.0, if mine { kit.hex(0xc91226u32) } else { germ_skin() }, if mine { deep() } else { germ_dark() })
+        c.g.disc(b.x, b.y, 0.4, if mine { deep() } else { germ_dark() })
+        c.g.drop(b.x, b.y - 0.05, 0.32, 0.32, 0.0, if mine { kit.hex(0xe2263cu32) } else { kit.hex(0xa77fd0u32) }, if mine { deep() } else { germ_dark() })
+    }
+    let p: kit.Body = c.w.bodies[0]
+    c.g.glow(p.x + 0.08, p.y + 0.18, 0.62, ink().fade(0.35))
+    red_cell(mut c.g, p.x, p.y, 0.43, p.a)
+    c.g.fluid(c.f)
+}

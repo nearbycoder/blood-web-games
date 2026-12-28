@@ -1,0 +1,111 @@
+/// Leap: hold to load the jump, let go to fly to the next bone. Land in the middle for more.
+namespace arcade
+
+@derive(Copy)
+priv struct Post { x: f32, y: f32, hw: f32 }
+
+pub struct Leap {
+    priv posts: Vec<Post>
+    priv at: u64
+    priv x: f32, priv y: f32, priv vx: f32, priv vy: f32
+    priv load: f32
+    priv air: bool
+    priv cam: f32
+    priv streak: u32
+    priv sag: f32
+}
+
+pub fn Leap.new() -> Leap { Leap { posts: [], at: 0u64, x: 2.4, y: 8.0, vx: 0.0, vy: 0.0, load: -1.0, air: false, cam: 0.0, streak: 0u32, sag: 0.0 } }
+
+pub fn Leap.start(mut s: Leap, mut c: Ctx) {
+    c.open(kit.SCENE_TILES, 15.0)
+    s.posts.clear()
+    s.posts.push(Post { x: 2.4, y: 8.6, hw: 1.1 })
+    s.at = 0u64
+    s.x = 2.4
+    s.y = 8.6
+    s.load = -1.0
+    s.air = false
+    s.cam = 0.0
+    s.streak = 0u32
+    s.sag = 0.0
+}
+
+pub fn Leap.press(mut s: Leap, mut c: Ctx) { if !s.air && !c.over { s.load = 0.0 } }
+
+pub fn Leap.release(mut s: Leap, mut c: Ctx) {
+    if s.air || s.load < 0.0 { return }
+    let p = s.load
+    s.load = -1.0
+    s.air = true
+    s.vx = 1.6 + p * 6.6
+    s.vy = -5.6 - p * 4.4
+    c.sfx.play(kit.SFX_DRIP, 0.5, 0.8 + p * 0.6)
+    c.f.burst(mut c.rng, s.x, s.y - 0.1, 0.2, 8u32, -2.0, -1.0, 2.0, 0.0, 0.9)
+}
+
+pub fn Leap.step(mut s: Leap, mut c: Ctx) {
+    let edge = s.x + std.f32.max(12.0, c.g.right() - c.g.left())
+    while s.posts[s.posts.len() - 1u64].x < edge {
+        let p: Post = s.posts[s.posts.len() - 1u64]
+        let hard = std.f32.min(1.0, s.posts.len().to_f32() / 30.0)
+        let hw = c.rng.range(0.85 - 0.4 * hard, 1.15 - 0.45 * hard)
+        s.posts.push(Post { x: p.x + p.hw + hw + c.rng.range(1.2, 2.6 + 1.2 * hard), y: kit.clampf(p.y + c.rng.range(-1.1, 1.1), 7.2, 10.0), hw })
+    }
+    c.flow()
+    s.sag = kit.ease(s.sag, 0.0, 9.0, DT)
+    if s.load >= 0.0 { s.load = std.f32.min(1.0, s.load + DT * 1.05) }
+    if s.air && !c.over {
+        s.vy += 20.0 * DT
+        let was = s.y
+        s.x += s.vx * DT
+        s.y += s.vy * DT
+        for i in 0..s.posts.len() {
+            let p: Post = s.posts[i]
+            if s.vy < 0.0 || was > p.y + 0.02 || s.y < p.y || std.f32.abs(s.x - p.x) > p.hw + 0.12 { continue }
+            s.air = false
+            s.y = p.y
+            s.sag = 0.35
+            if i > s.at {
+                let mid = std.f32.abs(s.x - p.x) < 0.22
+                s.streak = if mid { s.streak + 1u32 } else { 0u32 }
+                c.score += (i - s.at).to_u32() + (if mid { 2u32 * std.num.min(5u32, s.streak) } else { 0u32 })
+                if mid { c.splash(p.x, p.y - 0.2, 0.45, 1.0); c.ping(s.streak + 5u32) } else { c.sfx.play(kit.SFX_THUD, 0.5, 1.4) }
+            }
+            s.at = i
+            break
+        }
+        if s.y > 12.4 { c.splash(s.x, 12.2, 1.4, 0.0); c.wave.kick(s.x, -10.0); c.lose("Missed the bone") }
+    }
+    s.cam = kit.ease(s.cam, std.f32.max(0.0, s.posts[s.at].x - 2.4), 5.0, DT)
+}
+
+pub fn Leap.draw(s: Leap, mut c: Ctx) {
+    c.g.ox -= s.cam * c.g.scale
+    c.pool(12.5)
+    for i in 0..s.posts.len() {
+        let p: Post = s.posts[i]
+        if p.x < c.g.left() - 2.0 { continue }
+        c.g.block(p.x, p.y + 4.0, p.hw * 0.62, 4.0, 0.0, 0.2, 0.0, bone(), bone_shade())
+        c.g.drop(p.x - p.hw * 0.5, p.y + 0.32, p.hw * 0.56, 0.34, 0.0, bone(), bone_shade())
+        c.g.drop(p.x + p.hw * 0.5, p.y + 0.32, p.hw * 0.56, 0.34, 0.0, bone(), bone_shade())
+        c.g.block(p.x, p.y + 0.22, p.hw * 0.8, 0.22, 0.0, 0.2, 0.0, bone(), bone_shade().fade(0.0))
+        if i > s.at { c.g.drop(p.x, p.y + 0.06, 0.17, 0.08, 0.0, gold(), gold_dark()) }
+    }
+    if !c.over {
+        let q = std.f32.max(0.0, s.load)
+        let flat = q * 0.42 + s.sag
+        let tall = if s.air { kit.clampf(std.f32.abs(s.vy) * 0.02, 0.0, 0.18) } else { 0.0 }
+        c.g.blob(s.x, s.y - 0.36 + flat * 0.3, 0.66 + flat * 0.12, 0.0)
+        c.g.blob(s.x - 0.22 - flat * 0.3, s.y - 0.24 + flat * 0.08, 0.46, 0.0)
+        c.g.blob(s.x + 0.22 + flat * 0.3, s.y - 0.24 + flat * 0.08, 0.46, 0.0)
+        c.g.blob(s.x, s.y - 0.62 + flat * 0.6 - tall, 0.44, 0.0)
+        if s.load >= 0.0 {
+            // Where this much charge will take you.
+            c.trace(s.x, s.y - 0.4, 1.6 + q * 6.6, -5.6 - q * 4.4, (4.0 + q * 5.0).to_u32(), 0.075)
+        }
+    }
+    c.g.fluid(c.f)
+    c.g.over_liquid()
+    if !c.over { eyes(mut c.g, s.x + 0.04, s.y - 0.44 + std.f32.max(0.0, s.load) * 0.2 + s.sag * 0.3, 0.12, 0.6, if s.air { kit.clampf(s.vy * 0.1, -1.0, 1.0) } else { 0.0 }) }
+}

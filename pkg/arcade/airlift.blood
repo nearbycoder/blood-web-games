@@ -1,0 +1,154 @@
+/// Airlift: a little helicopter with a full blood bag. Set it down softly on each lit roof.
+namespace arcade
+
+@derive(Copy)
+priv struct Roof { x: f32, y: f32, hw: f32 }
+
+pub struct Airlift {
+    priv x: f32, priv y: f32, priv vx: f32, priv vy: f32, priv a: f32
+    priv roofs: Vec<Roof>
+    priv goal: u64
+    priv fuel: f32
+    priv sat: bool
+    priv hold: f32
+    priv bag: f32, priv bag_v: f32
+    priv gx: f32, priv gy: f32
+    priv dropped: u32
+}
+
+pub fn Airlift.new() -> Airlift {
+    Airlift { x: 5.0, y: 5.0, vx: 0.0, vy: 0.0, a: 0.0, roofs: [], goal: 1u64, fuel: 1.0, sat: true, hold: 0.0, bag: 0.0, bag_v: 0.0, gx: 5.0, gy: 4.0, dropped: 0u32 }
+}
+
+priv fn Airlift.city(mut s: Airlift, mut c: Ctx) {
+    s.roofs.clear()
+    let tight = std.f32.min(0.35, s.dropped.to_f32() * 0.02)
+    for i in 0u32..3u32 { s.roofs.push(Roof { x: 1.6 + i.to_f32() * 3.4, y: c.rng.range(7.2, 11.2), hw: 1.15 - tight }) }
+}
+
+pub fn Airlift.start(mut s: Airlift, mut c: Ctx) {
+    c.open(kit.SCENE_TILES, 13.0)
+    s.dropped = 0u32
+    s.city(mut c)
+    s.x = s.roofs[0].x
+    s.y = s.roofs[0].y - 0.62
+    s.vx = 0.0; s.vy = 0.0; s.a = 0.0
+    s.goal = 1u64
+    s.fuel = 1.0
+    s.sat = true
+    s.hold = 0.0
+    s.bag = 0.0
+    s.bag_v = 0.0
+    s.gx = 5.0
+    s.gy = 4.0
+}
+
+pub fn Airlift.step(mut s: Airlift, mut c: Ctx) {
+    c.flow()
+    if c.over { return }
+    let lift = c.down && s.fuel > 0.0
+    let lean = if c.kx != 0.0 { c.kx } else { kit.clampf((c.px - s.x) * 0.45, -1.0, 1.0) }
+    if lift {
+        s.sat = false
+        s.vy -= 21.0 * DT
+        s.vx += lean * 9.0 * DT
+        s.fuel -= 0.045 * DT
+        c.sfx.play(kit.SFX_THUD, 0.10, 2.2)
+    }
+    if s.sat { s.a = kit.ease(s.a, 0.0, 9.0, DT) } else {
+        s.a = kit.ease(s.a, if lift { lean * 0.42 } else { kit.clampf(s.vx * 0.05, -0.3, 0.3) }, 6.0, DT)
+        s.vy += 10.5 * DT
+        s.vx -= s.vx * 0.55 * DT
+        s.vy = std.f32.max(-5.5, s.vy)
+        s.x += s.vx * DT
+        s.y += s.vy * DT
+        if s.x < 0.7 { s.x = 0.7; s.vx = std.f32.abs(s.vx) * 0.4 }
+        if s.x > 9.3 { s.x = 9.3; s.vx = 0.0 - std.f32.abs(s.vx) * 0.4 }
+        if s.y < 1.6 { s.y = 1.6; s.vy = std.f32.max(0.0, s.vy) }
+    }
+    // The bag swings under the skids.
+    let pull = 0.0 - s.bag * 30.0 - s.bag_v * 1.2 - (if lift { lean * 9.0 } else { 0.0 })
+    s.bag_v += pull * DT
+    s.bag += s.bag_v * DT
+    if std.f32.hypot(s.gx - s.x, s.gy - s.y) < 0.95 {
+        s.fuel = std.f32.min(1.0, s.fuel + 0.3)
+        c.score += 5u32
+        c.splash(s.gx, s.gy, 0.4, 1.0)
+        c.ping(8u32)
+        s.gx = c.rng.range(1.2, 8.8)
+        s.gy = -99.0
+    }
+    for i in 0..s.roofs.len() {
+        let r: Roof = s.roofs[i]
+        if s.sat || s.y + 0.6 < r.y || std.f32.abs(s.x - r.x) > r.hw + 0.4 { continue }
+        let flat = s.y + 0.6 < r.y + 0.5 && std.f32.abs(s.x - r.x) < r.hw + 0.1
+        if !flat || s.vy > 3.3 || std.f32.abs(s.vx) > 2.6 {
+            c.splash(s.x, s.y, 1.5, 0.0)
+            c.splash(s.x, s.y + 0.5, 1.2, 0.0)
+            c.lose(if flat { "Came in too hard" } else { "Hit the building" })
+            return
+        }
+        s.y = r.y - 0.6
+        s.sat = true
+        s.vx = 0.0
+        s.vy = 0.0
+        c.sfx.play(kit.SFX_THUD, 0.4, 1.5)
+        if i == s.goal {
+            s.dropped += 1u32
+            // A gentle, centred touchdown is worth more.
+            c.score += 10u32 + (if std.f32.abs(s.x - r.x) < 0.3 { 5u32 } else { 0u32 })
+            s.fuel = std.f32.min(1.0, s.fuel + 0.35)
+            c.splash(r.x, r.y - 0.2, 0.8, 0.0)
+            c.ping(s.dropped + 4u32)
+            s.goal = (i + 1u64 + c.rng.below(2u32).to_u64()) % 3u64
+            // The other roofs shift about for the next trip.
+            for k in 0u64..3u64 { if k != i { s.roofs[k].y = c.rng.range(6.6, 11.3); s.roofs[k].hw = std.f32.max(0.75, 1.15 - s.dropped.to_f32() * 0.025) } }
+            if s.gy < -50.0 { s.gy = c.rng.range(2.6, 5.6) }
+        }
+    }
+    if s.y > 12.1 { c.splash(s.x, 12.2, 1.4, 0.0); c.wave.kick(s.x, -11.0); c.lose("Splashdown") }
+}
+
+pub fn Airlift.draw(s: Airlift, mut c: Ctx) {
+    c.pool(12.5)
+    for i in 0..s.roofs.len() {
+        let r: Roof = s.roofs[i]
+        c.g.block(r.x, r.y + 4.0, r.hw, 4.0, 0.0, 0.08, 0.0, bone(), bone_shade())
+        for w in 0u32..10u32 {
+            let y = r.y + 0.75 + (w / 2u32).to_f32() * 0.95
+            c.g.block(r.x + (if w % 2u32 == 0u32 { -0.45 } else { 0.45 }) * r.hw, y, 0.2, 0.26, 0.0, 0.05, 0.0, kit.hex(0x9fb7c4u32), kit.hex(0x6c8794u32))
+        }
+        let lit = i == s.goal
+        c.g.block(r.x, r.y + 0.08, r.hw + 0.08, 0.12, 0.0, 0.06, 0.0, if lit { blood() } else { steel() }, if lit { deep() } else { steel_dark() })
+        if lit && !c.over {
+            let y = r.y - 1.5 + 0.14 * std.f32.sin(c.t * 5.0)
+            c.g.line(r.x - 0.28, y - 0.25, r.x, y, 0.08, blood())
+            c.g.line(r.x, y, r.x + 0.28, y - 0.25, 0.08, blood())
+        }
+    }
+    if s.gy > -50.0 { plasma(mut c.g, s.gx, s.gy + 0.1 * std.f32.sin(c.t * 3.0), 0.32) }
+    if !c.over {
+        let (sn, cs) = std.f32.sin_cos(s.a)
+        let bx = s.x + std.f32.sin(s.bag) * 0.5
+        c.g.blob(bx, s.y + 0.42, 0.42, 0.0)
+        c.g.blob(bx, s.y + 0.28, 0.34, 0.0)
+        c.g.line(s.x - sn * 0.85 - cs * 0.95, s.y - cs * 0.55 - sn * 0.95 - 0.12, s.x - sn * 0.85 + cs * 0.95, s.y - cs * 0.55 + sn * 0.95 - 0.12, 0.035, ink().fade(0.35))
+        let spin = std.f32.cos(c.t * (if c.down { 47.0 } else { 23.0 }))
+        c.g.line(s.x + sn * 0.67 - cs * 0.95 * spin, s.y - cs * 0.67 - sn * 0.95 * spin, s.x + sn * 0.67 + cs * 0.95 * spin, s.y - cs * 0.67 + sn * 0.95 * spin, 0.055, ink())
+        c.g.line(s.x + sn * 0.3, s.y - cs * 0.3, s.x + sn * 0.67, s.y - cs * 0.67, 0.05, steel_dark())
+        let back: f32 = if s.vx < -0.4 { 1.0 } else { -1.0 }
+        c.g.line(s.x + cs * 0.3 * back, s.y + sn * 0.3 * back, s.x + cs * 1.0 * back, s.y + sn * 1.0 * back - 0.12, 0.08, bone_shade())
+        c.g.disc(s.x + cs * 1.02 * back, s.y + sn * 1.02 * back - 0.14, 0.14, blood())
+    }
+    c.g.fluid(c.f)
+    c.g.over_liquid()
+    if !c.over {
+        let (sn, cs) = std.f32.sin_cos(s.a)
+        c.g.drop(s.x, s.y, 0.56, 0.4, s.a, bone(), bone_shade())
+        c.g.block(s.x, s.y, 0.16, 0.055, s.a, 0.02, 0.0, blood(), blood().fade(0.0))
+        c.g.block(s.x, s.y, 0.055, 0.16, s.a, 0.02, 0.0, blood(), blood().fade(0.0))
+        c.g.line(s.x - cs * 0.42 - sn * 0.55, s.y - sn * 0.42 + cs * 0.55, s.x + cs * 0.42 - sn * 0.55, s.y + sn * 0.42 + cs * 0.55, 0.045, steel_dark())
+    }
+    c.g.line(3.0, 0.42, 7.0, 0.42, 0.15, bone())
+    if s.fuel > 0.01 { c.g.line(3.0, 0.42, 3.0 + 4.0 * s.fuel, 0.42, 0.10, if s.fuel < 0.25 { vein() } else { gold() }) }
+}

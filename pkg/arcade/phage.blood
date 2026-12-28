@@ -1,0 +1,114 @@
+/// Phage: a cell-eat-cell world. Gold and pink fit in your mouth. Blue and purple do not.
+namespace arcade
+
+@derive(Copy)
+priv struct Prey { x: f32, y: f32, vx: f32, vy: f32, r: f32, seed: f32 }
+
+pub struct Phage {
+    priv x: f32, priv y: f32, priv vx: f32, priv vy: f32
+    priv r: f32
+    priv food: Vec<Prey>
+    priv next: f32
+    priv zoom: f32
+    priv bite: f32
+}
+
+pub fn Phage.new() -> Phage { Phage { x: 5.0, y: 6.8, vx: 0.0, vy: 0.0, r: 0.42, food: [], next: 0.0, zoom: 1.0, bite: 0.0 } }
+
+pub fn Phage.start(mut s: Phage, mut c: Ctx) {
+    c.open(kit.SCENE_ARTERY, 4.0)
+    s.x = 5.0; s.y = 6.8; s.vx = 0.0; s.vy = 0.0
+    s.r = 0.42
+    s.zoom = 1.0
+    s.next = 0.0
+    s.food.clear()
+    for _ in 0u32..8u32 { s.food.push(Prey { x: c.rng.range(0.5, 9.5), y: c.rng.range(1.0, 12.0), vx: c.rng.range(-0.7, 0.7), vy: c.rng.range(-0.7, 0.7), r: c.rng.range(0.14, 0.27), seed: c.rng.range(0.0, 6.0) }) }
+}
+
+pub fn Phage.step(mut s: Phage, mut c: Ctx) {
+    c.flow()
+    s.bite = kit.ease(s.bite, 0.0, 8.0, DT)
+    if c.over { return }
+    let l = std.f32.max(-4.0, c.g.left())
+    let r = std.f32.min(14.0, c.g.right())
+    let dx = c.px - s.x
+    let dy = c.py - s.y
+    let d = std.f32.max(0.01, std.f32.hypot(dx, dy))
+    let v = std.f32.min(5.2, d * 4.0)
+    s.vx = kit.ease(s.vx, dx / d * v, 6.0, DT)
+    s.vy = kit.ease(s.vy, dy / d * v, 6.0, DT)
+    s.x = kit.clampf(s.x + s.vx * DT, l + s.r, r - s.r)
+    s.y = kit.clampf(s.y + s.vy * DT, 0.4 + s.r, 12.3 - s.r)
+    s.next -= DT
+    if s.next <= 0.0 && s.food.len() < 34u64 {
+        s.next = 0.3
+        // Two in five are too big, more as time goes on.
+        let big = c.rng.unit() < 0.3 + std.f32.min(0.3, c.t * 0.004)
+        let pr = if big { s.r * c.rng.range(1.2, 2.3) } else { s.r * c.rng.range(0.3, 0.86) }
+        let q = kit.clampf(pr, 0.12, 2.1)
+        let left = c.rng.below(2u32) == 0u32
+        let sp = c.rng.range(0.6, 1.7) + std.f32.min(0.9, c.t * 0.01)
+        s.food.push(Prey { x: if left { l - q } else { r + q }, y: c.rng.range(1.0, 12.0), vx: if left { sp } else { 0.0 - sp }, vy: c.rng.range(-0.4, 0.4), r: q, seed: c.rng.range(0.0, 6.0) })
+    }
+    // Outgrow the screen and the whole world shrinks instead.
+    if s.r > 1.05 {
+        let k = 1.0 - 0.5 * DT
+        s.r *= k
+        s.zoom *= k
+        for i in 0..s.food.len() { s.food[i].r *= k }
+    }
+    let i: u64 = 0u64
+    while i < s.food.len() {
+        let p: Prey = s.food[i]
+        s.food[i].x += p.vx * DT
+        s.food[i].y += (p.vy + 0.35 * std.f32.sin(c.t + p.seed)) * DT
+        if p.y < 0.8 { s.food[i].vy = std.f32.abs(p.vy) }
+        if p.y > 12.2 { s.food[i].vy = 0.0 - std.f32.abs(p.vy) }
+        let gap = std.f32.hypot(p.x - s.x, p.y - s.y)
+        if p.r < s.r * 0.95 && gap < s.r + p.r * 0.2 {
+            s.r = std.f32.sqrt(s.r * s.r + p.r * p.r * 0.32)
+            c.score += 1u32 + (p.r / s.r * 5.0).to_u32()
+            s.bite = 1.0
+            c.f.burst(mut c.rng, p.x, p.y, p.r, 8u32 + (p.r * 24.0).to_u32(), 0.0, 0.0, 3.5, 1.0, 0.9)
+            c.sfx.play(kit.SFX_DRIP, 0.5, std.f32.max(0.5, 1.6 - p.r))
+            cut(mut s.food, i)
+            continue
+        }
+        if p.r >= s.r * 0.95 && gap < p.r + s.r * 0.35 {
+            c.splash(s.x, s.y, 1.5, 0.0)
+            c.lose("Eaten whole")
+            return
+        }
+        if p.x < l - 3.0 || p.x > r + 3.0 { cut(mut s.food, i); continue }
+        i += 1u64
+    }
+}
+
+pub fn Phage.draw(s: Phage, mut c: Ctx) {
+    c.pool(12.8)
+    for i in 0..s.food.len() {
+        let p: Prey = s.food[i]
+        let w = 1.0 + 0.05 * std.f32.sin(c.t * 3.0 + p.seed)
+        c.g.glow(p.x + 0.08, p.y + 0.16, p.r * 1.4, ink().fade(0.16))
+        if p.r < s.r * 0.95 {
+            if p.seed < 3.0 { c.g.drop(p.x, p.y, p.r * w, p.r / w, 0.0, gold(), gold_dark()) }
+            else { c.g.drop(p.x, p.y, p.r * w, p.r / w, 0.0, kit.hex(0xf08fa8u32), kit.hex(0xa33a5cu32)) }
+        } else if p.seed < 3.0 {
+            c.g.drop(p.x, p.y, p.r * w, p.r / w, 0.0, vein(), vein_dark())
+            eyes(mut c.g, p.x, p.y - p.r * 0.1, p.r * 0.2, if p.vx > 0.0 { 1.0 } else { -1.0 }, 0.2)
+        } else { germ(mut c.g, p.x, p.y, p.r * 0.86, p.seed + c.t * 0.5) }
+    }
+    if !c.over {
+        let q = s.r * (1.0 + 0.12 * s.bite)
+        for i in 0u32..9u32 {
+            let (sn, cs) = std.f32.sin_cos(i.to_f32() * 0.698 + c.t)
+            let d = q * (0.52 + 0.05 * std.f32.sin(c.t * 5.0 + i.to_f32() * 2.0))
+            c.g.blob(s.x + cs * d, s.y + sn * d, q * 0.86, 0.0)
+        }
+        c.g.blob(s.x, s.y, q * 1.1, 0.0)
+        c.g.blob(s.x - s.vx * 0.05, s.y - s.vy * 0.05, q, 0.0)
+    }
+    c.g.fluid(c.f)
+    c.g.over_liquid()
+    if !c.over { eyes(mut c.g, s.x, s.y - s.r * 0.1, s.r * 0.25, kit.clampf(s.vx * 0.3, -1.0, 1.0), kit.clampf(s.vy * 0.3, -1.0, 1.0)) }
+}

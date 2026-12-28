@@ -1,0 +1,129 @@
+/// Skeleton: drop bones on the slab and build as high as you dare. Three in the pool ends it.
+namespace arcade
+
+priv const SK_BONE: u32 = 1u32
+
+@derive(Copy)
+priv struct Shape2 { hw: f32, hh: f32 }
+
+pub struct Skeleton {
+    priv x: f32
+    priv next: Shape2
+    priv turn: f32
+    priv wait: f32
+    priv lives: u32
+    priv cam: f32
+    priv high: f32
+    priv count: u32
+}
+
+pub fn Skeleton.new() -> Skeleton { Skeleton { x: 5.0, next: Shape2 { hw: 0.9, hh: 0.3 }, turn: 0.0, wait: 0.0, lives: 3u32, cam: 0.0, high: 11.2, count: 0u32 } }
+
+priv fn Skeleton.pick(mut s: Skeleton, mut c: Ctx) {
+    let k = c.rng.below(6u32)
+    s.next = if k == 0u32 { Shape2 { hw: 1.25, hh: 0.26 } } else if k == 1u32 { Shape2 { hw: 0.55, hh: 0.55 } } else if k == 2u32 { Shape2 { hw: 0.85, hh: 0.34 } }
+        else if k == 3u32 { Shape2 { hw: 0.3, hh: 0.85 } } else if k == 4u32 { Shape2 { hw: 0.7, hh: 0.45 } } else { Shape2 { hw: 1.0, hh: 0.42 } }
+    s.turn = if s.count > 8u32 { c.rng.range(-0.22, 0.22) } else { 0.0 }
+}
+
+pub fn Skeleton.start(mut s: Skeleton, mut c: Ctx) {
+    c.open(kit.SCENE_TILES, 17.0)
+    let _ = c.w.add(kit.Body { mu: 0.8, ..kit.Body.block(5.0, 11.7, 1.9, 0.45, 0.0) })
+    s.lives = 3u32
+    s.cam = 0.0
+    s.high = 11.2
+    s.count = 0u32
+    s.wait = 0.0
+    s.pick(mut c)
+}
+
+pub fn Skeleton.release(mut s: Skeleton, mut c: Ctx) {
+    if s.wait > 0.0 { return }
+    let _ = c.w.add(kit.Body { tag: SK_BONE, mu: 0.8, gravity: 0.55, drag: 0.35, a: s.turn, vy: 2.0, ..kit.Body.block(s.x, 1.7 - s.cam, s.next.hw, s.next.hh, 1.0) })
+    s.wait = 0.75
+    s.count += 1u32
+    s.pick(mut c)
+    c.sfx.play(kit.SFX_DRIP, 0.3, 0.8)
+}
+
+pub fn Skeleton.step(mut s: Skeleton, mut c: Ctx) {
+    s.x = kit.ease(s.x, kit.clampf(c.px, 1.2, 8.8), 20.0, DT)
+    s.wait = std.f32.max(0.0, s.wait - DT)
+    c.w.step(DT)
+    c.flow()
+    let top: f32 = 11.25
+    for i in 1u64..c.w.bodies.len() {
+        let b: kit.Body = c.w.bodies[i]
+        if !b.alive || b.tag != SK_BONE { continue }
+        if b.hit > 2.0 {
+            c.sfx.play(kit.SFX_THUD, std.f32.min(0.8, b.hit * 0.1), 1.2)
+            if b.aux < 1.0 { c.w.bodies[i].aux = 1.0; c.f.burst(mut c.rng, b.x, b.y + b.hh, 0.3, 8u32, 0.0, -2.0, 2.5, 0.0, 1.0) }
+        }
+        if b.y > 13.2 {
+            c.w.kill(i)
+            c.splash(b.x, 12.6, 0.9, 0.0)
+            c.wave.kick(b.x, -9.0)
+            if !c.over { s.lives -= 1u32; if s.lives == 0u32 { c.lose("Bone pile collapsed") } }
+            continue
+        }
+        if b.speed() < 0.4 && b.aux > 0.5 {
+            let (sn, cs) = std.f32.sin_cos(b.a)
+            top = std.f32.min(top, b.y - std.f32.abs(sn) * b.hw - std.f32.abs(cs) * b.hh)
+        }
+    }
+    if c.over { return }
+    s.high = kit.ease(s.high, top, 5.0, DT)
+    // Score is height in tenths, and it only goes up.
+    c.score = std.num.max(c.score, std.f32.max(0.0, (11.25 - top) * 10.0).to_u32())
+    s.cam = kit.ease(s.cam, std.f32.max(0.0, 6.2 - top), 3.0, DT)
+}
+
+priv fn sk_draw(mut g: kit.Gfx, x: f32, y: f32, hw: f32, hh: f32, a: f32) {
+    let long = hw > hh
+    let (sn, cs) = std.f32.sin_cos(if long { a } else { a + 1.5708 })
+    let l = std.f32.max(hw, hh)
+    let r = std.f32.min(hw, hh)
+    if l < r * 1.2 {
+        // A square one is a skull.
+        g.block(x, y, hw, hh, a, 0.26, 0.0, bone(), bone_shade())
+        let (s2, c2) = std.f32.sin_cos(a)
+        g.disc(x - c2 * 0.2 + s2 * 0.05, y - s2 * 0.2 - c2 * 0.05, 0.13, ink())
+        g.disc(x + c2 * 0.2 + s2 * 0.05, y + s2 * 0.2 - c2 * 0.05, 0.13, ink())
+        g.block(x - s2 * 0.3, y + c2 * 0.3, 0.16, 0.05, a, 0.03, 0.0, ink(), ink().fade(0.0))
+        return
+    }
+    let k = r * 0.52
+    for i in 0u32..2u32 {
+        let o = if i == 0u32 { r - k } else { k - r }
+        g.drop(x + cs * (l - k) - sn * o, y + sn * (l - k) + cs * o, k * 1.08, k * 1.08, 0.0, bone(), bone_shade())
+        g.drop(x - cs * (l - k) - sn * o, y - sn * (l - k) + cs * o, k * 1.08, k * 1.08, 0.0, bone(), bone_shade())
+    }
+    g.block(x, y, l - k * 0.9, r * 0.92, if long { a } else { a + 1.5708 }, r * 0.3, 0.0, bone(), bone_shade())
+}
+
+pub fn Skeleton.draw(s: Skeleton, mut c: Ctx) {
+    c.g.oy += s.cam * c.g.scale
+    c.pool(12.7)
+    for i in 0u32..3u32 {
+        let x = 5.0 + (i.to_f32() - 1.0) * 0.52
+        if i < s.lives { red_cell(mut c.g, x, 0.42 - s.cam, 0.2, 0.0) } else { c.g.ring(x, 0.42 - s.cam, 0.19, 0.05, ink().fade(0.3)) }
+    }
+    c.g.block(5.0, 12.5, 0.7, 1.0, 0.0, 0.1, 0.0, steel_dark(), ink())
+    c.g.block(5.0, 11.7, 1.95, 0.45, 0.0, 0.16, 0.0, steel(), steel_dark())
+    // Height mark, with a bead for each whole unit.
+    for i in 0u32..40u32 {
+        let y = 11.25 - i.to_f32()
+        if y < c.g.top() || y > c.g.bottom() { continue }
+        c.g.block(0.3, y, if i % 5u32 == 0u32 { 0.3 } else { 0.15 }, 0.03, 0.0, 0.02, 0.0, ink().fade(0.35), ink().fade(0.0))
+    }
+    c.g.line(0.1, s.high, 0.9, s.high, 0.06, blood())
+    for i in 1u64..c.w.bodies.len() {
+        let b: kit.Body = c.w.bodies[i]
+        if b.alive { sk_draw(mut c.g, b.x, b.y, b.hw, b.hh, b.a) }
+    }
+    if !c.over && s.wait < 0.45 {
+        c.g.block(s.x, 6.0 - s.cam, 0.02, 4.0, 0.0, 0.0, 0.0, blood().fade(0.16), blood().fade(0.0))
+        sk_draw(mut c.g, s.x, 1.7 - s.cam, s.next.hw, s.next.hh, s.turn)
+    }
+    c.g.fluid(c.f)
+}

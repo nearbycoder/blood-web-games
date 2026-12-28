@@ -1,0 +1,202 @@
+/// Snip: cut the threads so the clot drops, or swings, into the bucket.
+namespace arcade
+
+@derive(Copy)
+priv struct Knot { x: f32, y: f32, px: f32, py: f32, free: bool }
+
+@derive(Copy)
+priv struct Thread { a: u64, b: u64, len: f32, on: bool }
+
+pub struct Snip {
+    priv knots: Vec<Knot>
+    priv threads: Vec<Thread>
+    priv gems: Vec<(f32, f32)>
+    priv cup: f32
+    priv cup_v: f32
+    priv level: u32
+    priv lives: u32
+    priv lx: f32, priv ly: f32
+    priv done: f32
+    priv got: bool
+    priv fan: f32
+}
+
+priv const SN_CUP_Y: f32 = 11.9
+
+pub fn Snip.new() -> Snip { Snip { knots: [], threads: [], gems: [], cup: 5.0, cup_v: 0.0, level: 0u32, lives: 3u32, lx: 0.0, ly: 0.0, done: 0.0, got: false, fan: 0.0 } }
+
+/// Hangs the clot, which is knot 0, from `(ax, ay)`.
+priv fn Snip.rope(mut s: Snip, ax: f32, ay: f32, slack: f32) {
+    let bx = s.knots[0].x
+    let by = s.knots[0].y
+    let l = std.f32.hypot(ax - bx, ay - by)
+    let n = std.num.max(2u32, (l / 0.32).to_u32())
+    let prev: u64 = s.knots.len()
+    s.knots.push(Knot { x: ax, y: ay, px: ax, py: ay, free: false })
+    for i in 1u32..=n {
+        let t = i.to_f32() / n.to_f32()
+        let k: u64 = 0u64
+        if i < n {
+            k = s.knots.len()
+            let x = kit.mix(ax, bx, t)
+            let y = kit.mix(ay, by, t)
+            s.knots.push(Knot { x, y, px: x, py: y, free: true })
+        }
+        s.threads.push(Thread { a: prev, b: k, len: l / n.to_f32() * slack, on: true })
+        prev = k
+    }
+}
+
+priv fn Snip.lay(mut s: Snip, mut c: Ctx) {
+    s.knots.clear()
+    s.threads.clear()
+    s.gems.clear()
+    s.done = 0.0
+    s.got = false
+    s.cup_v = 0.0
+    let n = s.level % 8u32
+    let (bx, by, cup) = if n == 0u32 { (5.0f32, 5.0f32, 5.0f32) }
+        else if n == 1u32 { (5.0f32, 5.0f32, 7.4f32) }
+        else if n == 2u32 { (3.0f32, 5.2f32, 3.0f32) }
+        else if n == 3u32 { (2.2f32, 4.0f32, 7.8f32) }
+        else if n == 4u32 { (5.0f32, 6.2f32, 5.0f32) }
+        else if n == 5u32 { (7.4f32, 4.4f32, 2.6f32) }
+        else if n == 6u32 { (5.0f32, 4.2f32, 5.0f32) }
+        else { (2.4f32, 5.4f32, 8.0f32) }
+    s.knots.push(Knot { x: bx, y: by, px: bx, py: by, free: true })
+    s.cup = cup
+    if n == 0u32 { s.rope(5.0, 1.4, 1.0); s.gems.push((5.0, 8.3)) }
+    else if n == 1u32 { s.rope(3.0, 1.8, 1.0); s.rope(8.0, 1.8, 1.0); s.gems.push((7.0, 9.0)) }
+    else if n == 2u32 { s.rope(1.4, 1.6, 1.0); s.rope(4.6, 1.6, 1.0); s.rope(8.6, 2.6, 1.0); s.gems.push((3.0, 9.3)) }
+    else if n == 3u32 { s.rope(5.0, 1.5, 1.0); s.rope(0.6, 2.4, 1.0); s.gems.push((6.8, 6.0)) }
+    else if n == 4u32 { s.rope(1.0, 3.0, 1.0); s.rope(9.0, 3.0, 1.0); s.rope(5.0, 1.4, 1.0); s.cup_v = 1.6; s.gems.push((5.0, 9.0)) }
+    else if n == 5u32 { s.rope(4.8, 1.4, 1.0); s.rope(9.4, 2.4, 1.0); s.gems.push((3.6, 6.4)) }
+    else if n == 6u32 { s.rope(2.0, 1.6, 1.0); s.rope(8.0, 1.6, 1.0); s.cup_v = 2.6; s.gems.push((5.0, 8.0)) }
+    else { s.rope(4.4, 1.4, 1.0); s.rope(0.6, 3.6, 1.0); s.rope(7.6, 2.2, 1.25); s.gems.push((6.0, 7.0)) }
+    // Second time round, every bucket is on the move.
+    if s.level >= 8u32 { s.cup_v = 1.4 + 0.15 * s.level.to_f32() }
+    let _ = c.rng.unit()
+}
+
+pub fn Snip.start(mut s: Snip, mut c: Ctx) {
+    c.open(kit.SCENE_TILES, 15.0)
+    let _ = c.w.add(kit.Body.wall(-0.85, -1.3, -0.62, 0.0, 0.08))
+    let _ = c.w.add(kit.Body.wall(0.85, -1.3, 0.62, 0.0, 0.08))
+    let _ = c.w.add(kit.Body.block(0.0, 0.0, 0.66, 0.1, 0.0))
+    s.level = 0u32
+    s.lives = 3u32
+    s.lay(mut c)
+}
+
+pub fn Snip.press(mut s: Snip, mut c: Ctx) { s.lx = c.px; s.ly = c.py }
+
+pub fn Snip.step(mut s: Snip, mut c: Ctx) {
+    if s.cup_v != 0.0 {
+        s.cup += s.cup_v * DT
+        if s.cup < 1.4 { s.cup_v = std.f32.abs(s.cup_v) }
+        if s.cup > 8.6 { s.cup_v = 0.0 - std.f32.abs(s.cup_v) }
+    }
+    c.w.bodies[0].x = s.cup - 0.735; c.w.bodies[0].y = SN_CUP_Y - 0.65
+    c.w.bodies[1].x = s.cup + 0.735; c.w.bodies[1].y = SN_CUP_Y - 0.65
+    c.w.bodies[2].x = s.cup; c.w.bodies[2].y = SN_CUP_Y
+    c.flow()
+    if c.down && !c.over && std.f32.hypot(c.px - s.lx, c.py - s.ly) > 0.02 {
+        for i in 0..s.threads.len() {
+            let t: Thread = s.threads[i]
+            if !t.on { continue }
+            let a: Knot = s.knots[t.a]
+            let b: Knot = s.knots[t.b]
+            if crosses(s.lx, s.ly, c.px, c.py, a.x, a.y, b.x, b.y) {
+                s.threads[i].on = false
+                c.f.burst(mut c.rng, (a.x + b.x) * 0.5, (a.y + b.y) * 0.5, 0.1, 6u32, 0.0, -1.0, 2.5, 0.0, 1.0)
+                c.sfx.play(kit.SFX_CLINK, 0.5, 1.7)
+            }
+        }
+    }
+    s.lx = c.px
+    s.ly = c.py
+    let g = 15.0 * DT * DT
+    for i in 0..s.knots.len() {
+        let k: Knot = s.knots[i]
+        if !k.free { continue }
+        let drag: f32 = if i == 0u64 { 0.9995 } else { 0.995 }
+        s.knots[i].x = k.x + (k.x - k.px) * drag
+        s.knots[i].y = k.y + (k.y - k.py) * drag + g
+        s.knots[i].px = k.x
+        s.knots[i].py = k.y
+    }
+    for _ in 0u32..14u32 {
+        for i in 0..s.threads.len() {
+            let t: Thread = s.threads[i]
+            if !t.on { continue }
+            let a: Knot = s.knots[t.a]
+            let b: Knot = s.knots[t.b]
+            let dx = b.x - a.x
+            let dy = b.y - a.y
+            let d = std.f32.max(0.0001, std.f32.hypot(dx, dy))
+            if d <= t.len { continue }
+            // The clot weighs far more than thread.
+            let wa: f32 = if !a.free { 0.0 } else if t.a == 0u64 { 0.06 } else { 1.0 }
+            let wb: f32 = if !b.free { 0.0 } else if t.b == 0u64 { 0.06 } else { 1.0 }
+            let k = (d - t.len) / d / std.f32.max(0.0001, wa + wb)
+            s.knots[t.a].x += dx * k * wa; s.knots[t.a].y += dy * k * wa
+            s.knots[t.b].x -= dx * k * wb; s.knots[t.b].y -= dy * k * wb
+        }
+    }
+    if s.done > 0.0 {
+        s.done -= DT
+        if s.done <= 0.0 {
+            if s.got { s.level += 1u32 } else if s.lives == 0u32 { c.lose("Dropped it"); s.done = 0.0; return }
+            s.lay(mut c)
+        }
+        return
+    }
+    if c.over { return }
+    let b: Knot = s.knots[0]
+    let q: u64 = 0u64
+    while q < s.gems.len() {
+        let (gx, gy) = s.gems[q]
+        if std.f32.hypot(gx - b.x, gy - b.y) < 0.75 { c.score += 5u32; c.splash(gx, gy, 0.35, 1.0); c.ping(7u32); cut(mut s.gems, q) } else { q += 1u64 }
+    }
+    if b.y > SN_CUP_Y - 1.2 && b.y < SN_CUP_Y && std.f32.abs(b.x - s.cup) < 0.8 {
+        s.got = true
+        s.done = 1.5
+        c.score += 10u32
+        s.knots[0].x = -50.0
+        s.knots[0].free = false
+        c.f.burst(mut c.rng, s.cup, SN_CUP_Y - 0.9, 0.4, 60u32, 0.0, -2.0, 2.5, 0.0, 1.8)
+        c.sfx.play(kit.SFX_SPLAT, 0.8, 0.9)
+        c.ping(9u32)
+        for i in 0..s.threads.len() { if s.threads[i].a == 0u64 || s.threads[i].b == 0u64 { s.threads[i].on = false } }
+    } else if b.y > 12.6 || b.x < -4.0 || b.x > 14.0 {
+        s.done = 1.0
+        s.lives -= 1u32
+        s.knots[0].x = -50.0
+        s.knots[0].free = false
+        c.splash(b.x, 12.4, 1.1, 0.0)
+        c.wave.kick(b.x, -10.0)
+        for i in 0..s.threads.len() { if s.threads[i].a == 0u64 || s.threads[i].b == 0u64 { s.threads[i].on = false } }
+    }
+}
+
+pub fn Snip.draw(s: Snip, mut c: Ctx) {
+    c.pool(12.6)
+    c.lives(s.lives, 3u32)
+    for i in 0..s.threads.len() {
+        let t: Thread = s.threads[i]
+        if !t.on { continue }
+        let a: Knot = s.knots[t.a]
+        let b: Knot = s.knots[t.b]
+        c.g.line(a.x, a.y, b.x, b.y, 0.045, kit.hex(0x8c2231u32))
+    }
+    for i in 0..s.knots.len() { let k: Knot = s.knots[i]; if !k.free && i > 0u64 { c.g.drop(k.x, k.y, 0.24, 0.24, 0.0, bone(), bone_shade()); c.g.disc(k.x, k.y, 0.09, deep()) } }
+    for i in 0..s.gems.len() { plasma(mut c.g, s.gems[i].0, s.gems[i].1 + 0.08 * std.f32.sin(c.t * 3.0), 0.28) }
+    let b: Knot = s.knots[0]
+    if b.x > -20.0 { heart(mut c.g, b.x, b.y, 0.5, kit.clampf((b.x - b.px) * -4.0, -0.7, 0.7)) }
+    c.g.fluid(c.f)
+    c.g.over_liquid()
+    if b.x > -20.0 { eyes(mut c.g, b.x, b.y - 0.06, 0.11, 0.0, 0.7) }
+    c.g.glass(s.cup, SN_CUP_Y - 0.62, 0.86, 0.72, 0.0, 0.2)
+    c.g.block(s.cup, SN_CUP_Y - 1.32, 0.98, 0.1, 0.0, 0.1, 0.0, bone(), bone_shade())
+    if c.down && !c.over { c.g.disc(c.px, c.py, 0.1, ink()) }
+}

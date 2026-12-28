@@ -1,0 +1,124 @@
+/// Orbit: circle a cell, let go at the right moment, and be caught by the next.
+namespace arcade
+
+@derive(Copy)
+priv struct Node { x: f32, y: f32, r: f32, hue: u32, gold: bool }
+
+pub struct Orbit {
+    priv nodes: Vec<Node>
+    priv at: u64
+    priv a: f32
+    priv dir: f32
+    priv x: f32, priv y: f32, priv vx: f32, priv vy: f32
+    priv free: bool
+    priv life: f32
+    priv cam: f32
+    priv flown: f32
+    priv tx: Vec<f32>, priv ty: Vec<f32>
+}
+
+pub fn Orbit.new() -> Orbit {
+    Orbit { nodes: [], at: 0u64, a: 0.0, dir: 1.0, x: 5.0, y: 9.0, vx: 0.0, vy: 0.0, free: false, life: 1.0, cam: 0.0, flown: 0.0, tx: [], ty: [] }
+}
+
+pub fn Orbit.start(mut s: Orbit, mut c: Ctx) {
+    c.open(kit.SCENE_ARTERY, 6.0)
+    s.nodes.clear()
+    s.tx.clear()
+    s.ty.clear()
+    s.nodes.push(Node { x: 5.0, y: 9.4, r: 0.85, hue: 0u32, gold: false })
+    s.at = 0u64
+    s.a = 0.0
+    s.dir = 1.0
+    s.free = false
+    s.life = 1.0
+    s.cam = 0.0
+}
+
+pub fn Orbit.press(mut s: Orbit, mut c: Ctx) {
+    if c.over || s.free { return }
+    let (sn, cs) = std.f32.sin_cos(s.a)
+    s.free = true
+    s.flown = 0.0
+    s.vx = 0.0 - sn * s.dir * 9.5
+    s.vy = cs * s.dir * 9.5
+    c.sfx.play(kit.SFX_DRIP, 0.45, 1.2)
+}
+
+pub fn Orbit.step(mut s: Orbit, mut c: Ctx) {
+    while s.nodes[s.nodes.len() - 1u64].y > 0.0 - s.cam - 4.0 {
+        let last: Node = s.nodes[s.nodes.len() - 1u64]
+        let hard = std.f32.min(1.0, s.nodes.len().to_f32() / 40.0)
+        let y = last.y - c.rng.range(2.9, 3.5 + 0.5 * hard)
+        let x = kit.clampf(last.x + c.rng.range(-3.6, 3.6), 1.7, 8.3)
+        s.nodes.push(Node { x, y, r: c.rng.range(0.75 - 0.25 * hard, 1.0 - 0.3 * hard), hue: c.rng.below(4u32), gold: c.rng.below(6u32) == 0u32 })
+    }
+    c.flow()
+    if c.over { return }
+    if s.free {
+        s.x += s.vx * DT
+        s.y += s.vy * DT
+        s.flown += DT
+        for i in 0..s.nodes.len() {
+            let n: Node = s.nodes[i]
+            let dx = s.x - n.x
+            let dy = s.y - n.y
+            if i == s.at && s.flown < 0.5 || std.f32.hypot(dx, dy) > n.r + 0.62 { continue }
+            // Keep turning the way we were already moving round it.
+            s.dir = if dx * s.vy - dy * s.vx > 0.0 { 1.0 } else { -1.0 }
+            s.a = std.f32.atan2(dy, dx)
+            s.free = false
+            s.life = 1.0
+            if i > s.at {
+                c.score += (i - s.at).to_u32() + (if n.gold { 5u32 } else { 0u32 })
+                c.ping(i.to_u32() % 14u32)
+                if n.gold { c.splash(n.x, n.y, 0.6, 1.0); s.nodes[i].gold = false }
+            }
+            s.at = i
+            c.sfx.play(kit.SFX_THUD, 0.4, 1.6)
+            break
+        }
+        if s.x < -0.4 || s.x > 10.4 || s.y > 12.9 - s.cam || s.y < -2.5 - s.cam { c.splash(kit.clampf(s.x, 0.2, 9.8), s.y, 1.2, 0.0); c.lose("Lost in the stream") }
+    } else {
+        let n: Node = s.nodes[s.at]
+        s.a += s.dir * (3.1 + std.f32.min(2.0, s.at.to_f32() * 0.05)) * DT
+        let (sn, cs) = std.f32.sin_cos(s.a)
+        s.x = n.x + cs * (n.r + 0.5)
+        s.y = n.y + sn * (n.r + 0.5)
+        // Each cell only lasts so long.
+        if s.at > 0u64 { s.life -= DT / std.f32.max(2.6, 6.0 - s.at.to_f32() * 0.08) }
+        if s.life <= 0.0 { c.splash(n.x, n.y, 1.5, 0.0); c.splash(s.x, s.y, 0.8, 0.0); c.lose("It burst under you") }
+    }
+    s.tx.push(s.x)
+    s.ty.push(s.y)
+    if s.tx.len() > 26u64 { shift(mut s.tx); shift(mut s.ty) }
+    s.cam = kit.ease(s.cam, std.f32.max(s.cam, 8.6 - s.nodes[s.at].y), 4.0, DT)
+}
+
+pub fn Orbit.draw(s: Orbit, mut c: Ctx) {
+    c.g.oy += s.cam * c.g.scale
+    c.pool(12.7 - s.cam)
+    c.rails(-2.0 - s.cam, 13.5 - s.cam)
+    for i in 0..s.nodes.len() {
+        let n: Node = s.nodes[i]
+        if n.y > 14.0 - s.cam || c.over && i == s.at && s.life <= 0.0 { continue }
+        let here = i == s.at && !s.free
+        let r = if here { n.r * (1.0 + 0.05 * std.f32.sin(c.t * (8.0 + 20.0 * (1.0 - s.life))) * (1.0 - s.life)) } else { n.r }
+        c.g.ring(n.x, n.y, n.r + 0.53, 0.05, bone().fade(if i > s.at { 0.75 } else { 0.35 }))
+        c.g.glow(n.x + 0.1, n.y + 0.2, r * 1.4, ink().fade(0.2))
+        if n.gold { plasma(mut c.g, n.x, n.y, r) }
+        else if n.hue == 0u32 { red_cell(mut c.g, n.x, n.y, r, 0.3) }
+        else if n.hue == 1u32 { white_cell(mut c.g, n.x, n.y, r, 0.5) }
+        else if n.hue == 2u32 { c.g.drop(n.x, n.y, r, r, 0.0, vein(), vein_dark()) }
+        else { c.g.drop(n.x, n.y, r, r, 0.0, kit.hex(0xe88fa5u32), kit.hex(0xa33a5cu32)) }
+        if here && s.at > 0u64 { for k in 0u32..12u32 { if k.to_f32() / 12.0 < s.life { let (sn, cs) = std.f32.sin_cos(k.to_f32() * 0.5236 - 1.57); c.g.disc(n.x + cs * r * 0.72, n.y + sn * r * 0.72, 0.055, bone()) } } }
+    }
+    if !c.over {
+        for i in 0..s.tx.len() { c.g.blob(s.tx[i], s.ty[i], 0.12 + 0.4 * (i.to_f32() / s.tx.len().to_f32()), 0.0) }
+        c.g.blob(s.x, s.y, 0.6, 0.0)
+        c.g.blob(s.x, s.y, 0.5, 0.0)
+    }
+    c.g.fluid(c.f)
+    c.g.over_liquid()
+    if !c.over { eyes(mut c.g, s.x, s.y - 0.03, 0.1, 0.0, -0.6) }
+}

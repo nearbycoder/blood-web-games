@@ -34,7 +34,7 @@ priv fn home_page(s: web_build.Site, u: Urls) -> web.Document {
         arcade.home_new,
         arcade.home_draw,
     )
-    let h = head(s, u, "Blood Web Games", "Six small physics games full of real liquid blood, running on WebAssembly and WebGL2. Free and open source.", "/", "og.jpg")
+    let h = head(s, u, "Blood Web Games", "Forty small physics games full of real liquid blood, running on WebAssembly and WebGL2. Free and open source.", "/", "og.jpg")
     web.Document.from_view(move h, v)
 }
 
@@ -58,8 +58,8 @@ priv fn game_page(s: web_build.Site, u: Urls, i: arcade.Info) -> web.Document {
         v.el("noscript") { v => v.p { v => v.class("wait"); v.text("${i.name} needs JavaScript and WebAssembly to run.") } }
     }
     let h = head(s, u, "${i.name} | Blood Web Games", i.blurb, "/${i.slug}/", "${i.slug}.webp")
-    h.og.image_width = "960"
-    h.og.image_height = "720"
+    h.og.image_width = "640"
+    h.og.image_height = "480"
     web.Document.from_view(move h, v)
 }
 

@@ -1,0 +1,157 @@
+/// Tilt: a tray, a maze and a lot of holes. Tip it and roll the cell to the vial.
+namespace arcade
+
+pub struct Tilt {
+    priv level: u32
+    priv lives: u32
+    priv holes: Vec<(f32, f32)>
+    priv gems: Vec<(f32, f32)>
+    priv gx: f32, priv gy: f32
+    priv tx: f32, priv ty: f32
+    priv sx: f32
+    priv fall: f32
+    priv fx: f32, priv fy: f32
+    priv won: bool
+}
+
+const TL_BALL: u64 = 4u64
+
+pub fn Tilt.new() -> Tilt { Tilt { level: 0u32, lives: 3u32, holes: [], gems: [], gx: 5.0, gy: 2.0, tx: 0.0, ty: 0.0, sx: 1.6, fall: 0.0, fx: 0.0, fy: 0.0, won: false } }
+
+pub fn Tilt.lay(mut s: Tilt, mut c: Ctx) {
+    c.w.clear()
+    s.holes.clear()
+    s.gems.clear()
+    let edge = kit.Body { bounce: 0.35, mu: 0.1, ..kit.Body.block(0.1, 6.7, 0.25, 6.1, 0.0) }
+    let _ = c.w.add(edge)
+    let _ = c.w.add(kit.Body { x: 9.9, ..edge })
+    let _ = c.w.add(kit.Body { bounce: 0.35, mu: 0.1, ..kit.Body.block(5.0, 0.95, 5.0, 0.25, 0.0) })
+    let _ = c.w.add(kit.Body { bounce: 0.35, mu: 0.1, ..kit.Body.block(5.0, 12.45, 5.0, 0.25, 0.0) })
+    let flip = c.rng.below(2u32) == 0u32
+    s.sx = if flip { 8.6 } else { 1.4 }
+    let _ = c.w.add(kit.Body { tag: 1u32, bounce: 0.35, mu: 0.1, drag: 0.5, ..kit.Body.circle(s.sx, 11.5, 0.36, 1.0) })
+    // Shelves leave their gap on alternate sides, so the way through is a zigzag.
+    let rows = 3u32 + std.num.min(2u32, s.level / 2u32)
+    let gap = 9.6 / (rows.to_f32() + 1.0)
+    let right = !flip
+    for r in 0u32..rows {
+        let y = 12.2 - gap * (r.to_f32() + 1.0)
+        let open = c.rng.range(1.7, 2.3)
+        let half = (9.5 - open) * 0.5
+        let x = if right { 0.35 + half } else { 9.65 - half }
+        let _ = c.w.add(kit.Body { bounce: 0.35, mu: 0.1, ..kit.Body.block(x, y, half, 0.13, 0.0) })
+        // Holes sit along the lane above this shelf, high or low, leaving room to pass.
+        let n = 1u32 + std.num.min(2u32, (s.level + r) / 2u32)
+        for k in 0u32..n {
+            let hx = 1.9 + (k.to_f32() + c.rng.range(0.3, 0.7)) * 6.2 / n.to_f32()
+            let high = c.rng.below(2u32) == 0u32
+            s.holes.push((hx, if high { y - gap + 0.75 } else { y - 0.65 }))
+            if c.rng.below(2u32) == 0u32 { s.gems.push((hx, if high { y - 0.55 } else { y - gap + 0.7 })) }
+        }
+        right = !right
+    }
+    s.gx = if right { 1.4 } else { 8.6 }
+    s.gy = 2.05
+    let i: u64 = 0u64
+    while i < s.holes.len() { if std.f32.hypot(s.holes[i].0 - s.gx, s.holes[i].1 - s.gy) < 1.5 { cut(mut s.holes, i) } else { i += 1u64 } }
+    s.fall = 0.0
+    s.won = false
+}
+
+pub fn Tilt.start(mut s: Tilt, mut c: Ctx) {
+    c.open(kit.SCENE_STEEL, 0.0)
+    s.level = 0u32
+    s.lives = 3u32
+    s.tx = 0.0
+    s.ty = 0.0
+    s.lay(mut c)
+}
+
+pub fn Tilt.step(mut s: Tilt, mut c: Ctx) {
+    let gx = kit.clampf((c.px - 5.0) / 3.6, -1.0, 1.0)
+    let gy = kit.clampf((c.py - 6.7) / 3.6, -1.0, 1.0)
+    if c.over || c.t < 0.4 { gx = 0.0; gy = 0.0 }
+    s.tx = kit.ease(s.tx, gx, 9.0, DT)
+    s.ty = kit.ease(s.ty, gy, 9.0, DT)
+    c.w.gx = s.tx * 8.5
+    c.w.gy = s.ty * 8.5
+    c.f.gx = s.tx * 8.5
+    c.f.gy = s.ty * 8.5
+    if s.fall > 0.0 {
+        s.fall -= DT
+        c.f.step(mut c.w, DT)
+        if s.fall <= 0.0 {
+            if s.won { s.level += 1u32; s.lay(mut c) }
+            else if s.lives == 0u32 { c.lose("Down the hole"); s.fall = 0.0 }
+            else { c.w.bodies[TL_BALL] = kit.Body { x: s.sx, y: 11.5, vx: 0.0, vy: 0.0, alive: true, tag: 1u32, ..c.w.bodies[TL_BALL] } }
+        }
+        return
+    }
+    if c.over { c.f.step(mut c.w, DT); return }
+    c.w.step(DT)
+    c.f.step(mut c.w, DT)
+    let b: kit.Body = c.w.bodies[TL_BALL]
+    if b.hit > 0.5 { c.sfx.play(kit.SFX_THUD, std.f32.min(0.5, b.hit * 0.12), 1.8) }
+    if c.rng.below(14u32) == 0u32 && b.speed() > 1.5 { c.f.add(b.x, b.y, 0.0, 0.0, 0.0, 1.2) }
+    let q: u64 = 0u64
+    while q < s.gems.len() {
+        let (x, y) = s.gems[q]
+        if std.f32.hypot(x - b.x, y - b.y) < 0.62 { c.score += 5u32; c.splash(x, y, 0.3, 1.0); c.ping(8u32); cut(mut s.gems, q) } else { q += 1u64 }
+    }
+    if std.f32.hypot(s.gx - b.x, s.gy - b.y) < 0.5 {
+        s.won = true
+        s.fall = 1.3
+        c.score += 20u32 + s.level * 5u32
+        s.fx = s.gx
+        s.fy = s.gy
+        c.w.bodies[TL_BALL].alive = false
+        c.splash(s.gx, s.gy, 1.1, 1.0)
+        c.ping(12u32)
+        return
+    }
+    for i in 0..s.holes.len() {
+        let (x, y) = s.holes[i]
+        let d = std.f32.hypot(x - b.x, y - b.y)
+        // The lip pulls you in once you are over it.
+        if d < 0.5 { c.w.bodies[TL_BALL].vx += (x - b.x) * 60.0 * DT; c.w.bodies[TL_BALL].vy += (y - b.y) * 60.0 * DT }
+        if d < 0.27 {
+            s.lives -= 1u32
+            s.fall = 0.9
+            s.fx = x
+            s.fy = y
+            c.w.bodies[TL_BALL].alive = false
+            c.splash(x, y, 0.8, 0.0)
+            return
+        }
+    }
+}
+
+pub fn Tilt.draw(s: Tilt, mut c: Ctx) {
+    c.pool(13.1)
+    c.lives(s.lives, 3u32)
+    let lx = s.tx * 0.14
+    let ly = s.ty * 0.14
+    c.g.block(5.0, 6.7, 5.15, 6.0, 0.0, 0.4, 0.0, kit.hex(0xf0aaa2u32), kit.hex(0xd9857eu32))
+    for i in 0..s.holes.len() {
+        let (x, y) = s.holes[i]
+        c.g.disc(x, y, 0.47, kit.hex(0xc9736cu32))
+        c.g.disc(x + lx * 0.4, y + ly * 0.4 + 0.03, 0.41, ink())
+    }
+    c.g.disc(s.gx, s.gy, 0.62, bone())
+    c.g.ring(s.gx, s.gy, 0.62 + 0.07 * std.f32.sin(c.t * 4.0), 0.09, gold())
+    c.g.disc(s.gx, s.gy, 0.42, kit.hex(0xc91226u32))
+    for i in 0..s.gems.len() { let (x, y) = s.gems[i]; c.g.glow(x + 0.05, y + 0.1, 0.36, ink().fade(0.3)); plasma(mut c.g, x, y, 0.23) }
+    for i in 0..c.w.bodies.len() {
+        let b: kit.Body = c.w.bodies[i]
+        if !b.alive || b.tag == 1u32 { continue }
+        // Shadows slide with the tilt, which sells the depth.
+        c.g.block(b.x - lx, b.y - ly + 0.08, b.hw, b.hh, 0.0, 0.13, 0.0, ink().fade(0.2), ink().fade(0.0))
+        c.g.block(b.x, b.y, b.hw, b.hh, 0.0, 0.13, 0.0, bone(), bone_shade())
+    }
+    let b: kit.Body = c.w.bodies[TL_BALL]
+    if b.alive {
+        c.g.glow(b.x - lx, b.y - ly + 0.12, 0.55, ink().fade(0.4))
+        red_cell(mut c.g, b.x, b.y, 0.37, b.x + b.y)
+    } else if s.fall > 0.0 && !s.won { let k = kit.clampf(s.fall * 2.0 - 0.8, 0.0, 1.0); red_cell(mut c.g, s.fx, s.fy, 0.37 * k, c.t * 6.0) }
+    c.g.fluid(c.f)
+}

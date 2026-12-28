@@ -1,0 +1,437 @@
+/// The list of games, and the calls that reach each one. A new game adds a line to every block here.
+namespace arcade
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Clot, Sort, Types, Cluster, Transfusion, Snip, Chain, Swell, Flutter, Flatline, Marrow, Needle, Heartbeat, Orbit, Drain, Leap, Artery, Skeleton, Splatter, Burst, Swish, Putt, Pins, Scalpel, Antibody, Mosquito, Claw, Juggle, Goblet, Leech, Platelet, Plaque, Ventricle, Phage, Viral, Faceoff, Stretcher, Tilt, Airlift, Ambulance }
+
+/// Everything the site says about a game.
+pub struct Info {
+    pub kind: Kind
+    pub slug: str
+    pub name: str
+    /// Heading it sits under on the home page.
+    pub group: str
+    pub blurb: str
+    pub hint: str
+    pub unit: str
+    /// Shows a pointer when played from the keyboard.
+    pub cursor: bool
+}
+
+pub const GAMES: u64 = 40u64
+
+/// Home page order. Games of one group sit together.
+pub fn all() -> [Kind; 40] {
+    [Kind.Clot, Kind.Sort, Kind.Types, Kind.Cluster, Kind.Transfusion, Kind.Snip, Kind.Chain, Kind.Swell,
+     Kind.Flutter, Kind.Flatline, Kind.Marrow, Kind.Needle, Kind.Heartbeat, Kind.Orbit, Kind.Drain, Kind.Leap,
+     Kind.Artery, Kind.Skeleton, Kind.Splatter, Kind.Burst, Kind.Swish, Kind.Putt, Kind.Pins, Kind.Scalpel,
+     Kind.Antibody, Kind.Mosquito, Kind.Claw, Kind.Juggle, Kind.Goblet, Kind.Leech, Kind.Platelet, Kind.Plaque,
+     Kind.Ventricle, Kind.Phage, Kind.Viral, Kind.Faceoff, Kind.Stretcher, Kind.Tilt, Kind.Airlift, Kind.Ambulance]
+}
+
+pub fn info(k: Kind) -> Info {
+    match k {
+        .Clot => Info { kind: k, slug: "clot", name: "Clot", group: "Think", unit: "", cursor: true,
+            blurb: "Drop cells into a jar. Matching cells fuse into bigger ones.",
+            hint: "Move to aim. Tap or let go to drop." },
+        .Sort => Info { kind: k, slug: "sort", name: "Lab Sort", group: "Think", unit: "", cursor: true,
+            blurb: "Pour the test tubes until every one holds a single colour.",
+            hint: "Tap a tube, then tap where to pour it." },
+        .Types => Info { kind: k, slug: "types", name: "Blood Type", group: "Think", unit: "", cursor: true,
+            blurb: "Pop big groups of matching cells before your taps run out.",
+            hint: "Tap a group. Five or more gives a tap back." },
+        .Cluster => Info { kind: k, slug: "cluster", name: "Cluster", group: "Think", unit: "", cursor: true,
+            blurb: "Shoot cells into the pack. Three of a colour pop.",
+            hint: "Aim, then tap or let go to shoot." },
+        .Transfusion => Info { kind: k, slug: "transfusion", name: "Transfusion", group: "Think", unit: "", cursor: true,
+            blurb: "Draw channels that carry blood from the bag to the vial.",
+            hint: "Draw a line. The bag opens when you let go." },
+        .Snip => Info { kind: k, slug: "snip", name: "Snip", group: "Think", unit: "", cursor: true,
+            blurb: "Cut the threads so the clot swings into the bucket.",
+            hint: "Swipe across a thread to cut it." },
+        .Chain => Info { kind: k, slug: "chain", name: "Chain Reaction", group: "Think", unit: "", cursor: true,
+            blurb: "One tap. One burst. See how many cells go with it.",
+            hint: "Wait for a crowd, then tap once." },
+        .Swell => Info { kind: k, slug: "swell", name: "Swell", group: "Think", unit: "", cursor: true,
+            blurb: "Hold to grow cells and fill the dish, but keep germs off them.",
+            hint: "Hold to grow a cell. Let go before a germ hits it." },
+        .Flutter => Info { kind: k, slug: "flutter", name: "Flutter", group: "One tap", unit: "", cursor: false,
+            blurb: "Flap a drop of blood between the bones.",
+            hint: "Tap to flap." },
+        .Flatline => Info { kind: k, slug: "flatline", name: "Flatline", group: "One tap", unit: "", cursor: false,
+            blurb: "Ride the heart monitor and jump every spike.",
+            hint: "Tap to jump. Hold to jump higher." },
+        .Marrow => Info { kind: k, slug: "marrow", name: "Marrow", group: "One tap", unit: "", cursor: false,
+            blurb: "Stack slabs of bone. What hangs over is cut off.",
+            hint: "Tap to drop the slab." },
+        .Needle => Info { kind: k, slug: "needle", name: "Needle", group: "One tap", unit: "", cursor: false,
+            blurb: "Fill the spinning clot with needles. Never hit another needle.",
+            hint: "Tap to throw a needle." },
+        .Heartbeat => Info { kind: k, slug: "heartbeat", name: "Heartbeat", group: "One tap", unit: "", cursor: false,
+            blurb: "Tap in time and keep the heart going.",
+            hint: "Tap when the ring meets the heart." },
+        .Orbit => Info { kind: k, slug: "orbit", name: "Orbit", group: "One tap", unit: "", cursor: false,
+            blurb: "Let go of one cell and catch the next.",
+            hint: "Tap to let go." },
+        .Drain => Info { kind: k, slug: "drain", name: "Plughole", group: "One tap", unit: "", cursor: false,
+            blurb: "Circle the drain, switch lanes, and keep off the bones.",
+            hint: "Tap to switch lanes." },
+        .Leap => Info { kind: k, slug: "leap", name: "Leap", group: "One tap", unit: "", cursor: false,
+            blurb: "Charge up and jump from bone to bone.",
+            hint: "Hold to charge. Let go to jump." },
+        .Artery => Info { kind: k, slug: "artery", name: "Artery", group: "One tap", unit: "", cursor: false,
+            blurb: "Swing from valve to valve above a rising bloodstream.",
+            hint: "Hold to grab a valve. Let go to fly." },
+        .Skeleton => Info { kind: k, slug: "skeleton", name: "Skeleton", group: "One tap", unit: "", cursor: true,
+            blurb: "Pile up bones as high as they will go.",
+            hint: "Move to aim. Tap to drop the bone." },
+        .Splatter => Info { kind: k, slug: "splatter", name: "Splatter", group: "Aim", unit: "", cursor: true,
+            blurb: "Fling clots at a tower of bones and break every vial.",
+            hint: "Pull back anywhere, then let go." },
+        .Burst => Info { kind: k, slug: "burst", name: "Burst", group: "Aim", unit: "", cursor: true,
+            blurb: "Bounce a white cell around and pop all the red blisters.",
+            hint: "Aim, then tap or let go to fire." },
+        .Swish => Info { kind: k, slug: "swish", name: "Swish", group: "Aim", unit: "", cursor: true,
+            blurb: "Flick a cell through the ring. The ring keeps moving.",
+            hint: "Swipe up to throw." },
+        .Putt => Info { kind: k, slug: "putt", name: "Putt", group: "Aim", unit: "", cursor: true,
+            blurb: "Mini golf with a blood cell. Every hole is different.",
+            hint: "Pull back anywhere, then let go." },
+        .Pins => Info { kind: k, slug: "pins", name: "Pins", group: "Aim", unit: "", cursor: true,
+            blurb: "Bowl a clot at ten bone pins.",
+            hint: "Swipe up the lane to bowl." },
+        .Scalpel => Info { kind: k, slug: "scalpel", name: "Scalpel", group: "Aim", unit: "", cursor: true,
+            blurb: "Slice what flies up. Leave the viruses alone.",
+            hint: "Hold and swipe to slice." },
+        .Antibody => Info { kind: k, slug: "antibody", name: "Antibody", group: "Aim", unit: "", cursor: true,
+            blurb: "Germs are coming for the heart. Shoot them down.",
+            hint: "Hold to fire at the pointer." },
+        .Mosquito => Info { kind: k, slug: "mosquito", name: "Mosquito", group: "Aim", unit: "", cursor: true,
+            blurb: "Swat them before they drink their fill.",
+            hint: "Tap a mosquito. Fuller ones score more." },
+        .Claw => Info { kind: k, slug: "claw", name: "Claw", group: "Aim", unit: "", cursor: true,
+            blurb: "Grab organs out of the pit with a wobbly claw.",
+            hint: "Move to aim. Tap to grab." },
+        .Juggle => Info { kind: k, slug: "juggle", name: "Heads Up", group: "Aim", unit: "", cursor: true,
+            blurb: "Keep the hearts in the air.",
+            hint: "Tap just under a heart to knock it up." },
+        .Goblet => Info { kind: k, slug: "goblet", name: "Goblet", group: "Steer", unit: "ml", cursor: true,
+            blurb: "The ceiling is dripping. Catch it, and try not to slosh.",
+            hint: "Move the cup under the drips." },
+        .Leech => Info { kind: k, slug: "leech", name: "Leech", group: "Steer", unit: "", cursor: true,
+            blurb: "Drink every drop, grow longer, and never cross your own tail.",
+            hint: "The leech follows your pointer." },
+        .Platelet => Info { kind: k, slug: "platelet", name: "Platelet", group: "Steer", unit: "", cursor: false,
+            blurb: "Bounce ever higher while the bloodstream rises.",
+            hint: "Move left and right to steer." },
+        .Plaque => Info { kind: k, slug: "plaque", name: "Plaque", group: "Steer", unit: "", cursor: false,
+            blurb: "Bounce a white cell and scrub the artery clean.",
+            hint: "Move the bone. Tap to launch." },
+        .Ventricle => Info { kind: k, slug: "ventricle", name: "Ventricle", group: "Steer", unit: "", cursor: false,
+            blurb: "Pinball inside a heart.",
+            hint: "Hold the left or right half to flip." },
+        .Phage => Info { kind: k, slug: "phage", name: "Phage", group: "Steer", unit: "", cursor: true,
+            blurb: "Eat what is smaller than you. Avoid what is bigger.",
+            hint: "Your cell follows your pointer." },
+        .Viral => Info { kind: k, slug: "viral", name: "Viral", group: "Steer", unit: "", cursor: false,
+            blurb: "Rows of viruses are marching down. Clear them out.",
+            hint: "Move to aim. It fires by itself." },
+        .Faceoff => Info { kind: k, slug: "faceoff", name: "Face-Off", group: "Steer", unit: "", cursor: true,
+            blurb: "Air hockey with a red blood cell.",
+            hint: "Move your puck. Hit the cell into the top goal." },
+        .Stretcher => Info { kind: k, slug: "stretcher", name: "Stretcher", group: "Steer", unit: "", cursor: false,
+            blurb: "Bounce falling hearts all the way to the ambulance.",
+            hint: "Move the stretcher under the hearts." },
+        .Tilt => Info { kind: k, slug: "tilt", name: "Tilt", group: "Steer", unit: "", cursor: true,
+            blurb: "Tip the tray and roll the cell past the holes.",
+            hint: "Move away from the middle to tilt." },
+        .Airlift => Info { kind: k, slug: "airlift", name: "Airlift", group: "Steer", unit: "", cursor: true,
+            blurb: "Fly blood to the rooftops and land softly.",
+            hint: "Hold for lift. Move to lean." },
+        .Ambulance => Info { kind: k, slug: "ambulance", name: "Ambulance", group: "Steer", unit: "m", cursor: false,
+            blurb: "Drive over the hills before the blood runs out.",
+            hint: "Hold right for gas, left to brake." },
+    }
+}
+
+pub fn kind_of(slug: str) -> Option<Kind> {
+    for k in all() { if info(k).slug == slug { return .Some(k) } }
+    .None
+}
+
+pub struct Games {
+    pub clot: Clot
+    pub sort: Sort
+    pub types: Types
+    pub cluster: Cluster
+    pub pour: Pour
+    pub snip: Snip
+    pub chain: Chain
+    pub swell: Swell
+    pub flutter: Flutter
+    pub flatline: Flatline
+    pub marrow: Marrow
+    pub needle: Needle
+    pub heartbeat: Heartbeat
+    pub orbit: Orbit
+    pub drain: Drain
+    pub leap: Leap
+    pub artery: Artery
+    pub skeleton: Skeleton
+    pub splatter: Splatter
+    pub burst: Burst
+    pub swish: Swish
+    pub putt: Putt
+    pub pins: Pins
+    pub scalpel: Scalpel
+    pub antibody: Antibody
+    pub mosquito: Mosquito
+    pub claw: Claw
+    pub juggle: Juggle
+    pub goblet: Goblet
+    pub leech: Leech
+    pub platelet: Platelet
+    pub plaque: Plaque
+    pub ventricle: Ventricle
+    pub phage: Phage
+    pub viral: Viral
+    pub faceoff: Faceoff
+    pub stretcher: Stretcher
+    pub tilt: Tilt
+    pub airlift: Airlift
+    pub ambulance: Ambulance
+}
+
+pub fn Games.new() -> Games {
+    Games {
+        clot: Clot.new(),
+        sort: Sort.new(),
+        types: Types.new(),
+        cluster: Cluster.new(),
+        pour: Pour.new(),
+        snip: Snip.new(),
+        chain: Chain.new(),
+        swell: Swell.new(),
+        flutter: Flutter.new(),
+        flatline: Flatline.new(),
+        marrow: Marrow.new(),
+        needle: Needle.new(),
+        heartbeat: Heartbeat.new(),
+        orbit: Orbit.new(),
+        drain: Drain.new(),
+        leap: Leap.new(),
+        artery: Artery.new(),
+        skeleton: Skeleton.new(),
+        splatter: Splatter.new(),
+        burst: Burst.new(),
+        swish: Swish.new(),
+        putt: Putt.new(),
+        pins: Pins.new(),
+        scalpel: Scalpel.new(),
+        antibody: Antibody.new(),
+        mosquito: Mosquito.new(),
+        claw: Claw.new(),
+        juggle: Juggle.new(),
+        goblet: Goblet.new(),
+        leech: Leech.new(),
+        platelet: Platelet.new(),
+        plaque: Plaque.new(),
+        ventricle: Ventricle.new(),
+        phage: Phage.new(),
+        viral: Viral.new(),
+        faceoff: Faceoff.new(),
+        stretcher: Stretcher.new(),
+        tilt: Tilt.new(),
+        airlift: Airlift.new(),
+        ambulance: Ambulance.new(),
+    }
+}
+
+/// A fresh round.
+pub fn Games.start(mut g: Games, k: Kind, mut c: Ctx) {
+    match k {
+        .Clot => g.clot.start(mut c),
+        .Sort => g.sort.start(mut c),
+        .Types => g.types.start(mut c),
+        .Cluster => g.cluster.start(mut c),
+        .Transfusion => g.pour.start(mut c),
+        .Snip => g.snip.start(mut c),
+        .Chain => g.chain.start(mut c),
+        .Swell => g.swell.start(mut c),
+        .Flutter => g.flutter.start(mut c),
+        .Flatline => g.flatline.start(mut c),
+        .Marrow => g.marrow.start(mut c),
+        .Needle => g.needle.start(mut c),
+        .Heartbeat => g.heartbeat.start(mut c),
+        .Orbit => g.orbit.start(mut c),
+        .Drain => g.drain.start(mut c),
+        .Leap => g.leap.start(mut c),
+        .Artery => g.artery.start(mut c),
+        .Skeleton => g.skeleton.start(mut c),
+        .Splatter => g.splatter.start(mut c),
+        .Burst => g.burst.start(mut c),
+        .Swish => g.swish.start(mut c),
+        .Putt => g.putt.start(mut c),
+        .Pins => g.pins.start(mut c),
+        .Scalpel => g.scalpel.start(mut c),
+        .Antibody => g.antibody.start(mut c),
+        .Mosquito => g.mosquito.start(mut c),
+        .Claw => g.claw.start(mut c),
+        .Juggle => g.juggle.start(mut c),
+        .Goblet => g.goblet.start(mut c),
+        .Leech => g.leech.start(mut c),
+        .Platelet => g.platelet.start(mut c),
+        .Plaque => g.plaque.start(mut c),
+        .Ventricle => g.ventricle.start(mut c),
+        .Phage => g.phage.start(mut c),
+        .Viral => g.viral.start(mut c),
+        .Faceoff => g.faceoff.start(mut c),
+        .Stretcher => g.stretcher.start(mut c),
+        .Tilt => g.tilt.start(mut c),
+        .Airlift => g.airlift.start(mut c),
+        .Ambulance => g.ambulance.start(mut c),
+    }
+}
+
+/// Pointer or space went down.
+pub fn Games.press(mut g: Games, k: Kind, mut c: Ctx) {
+    match k {
+        .Sort => g.sort.press(mut c),
+        .Types => g.types.press(mut c),
+        .Transfusion => g.pour.press(c),
+        .Snip => g.snip.press(mut c),
+        .Chain => g.chain.press(mut c),
+        .Swell => g.swell.press(mut c),
+        .Flutter => g.flutter.press(mut c),
+        .Flatline => g.flatline.press(mut c),
+        .Marrow => g.marrow.press(mut c),
+        .Needle => g.needle.press(mut c),
+        .Heartbeat => g.heartbeat.press(mut c),
+        .Orbit => g.orbit.press(mut c),
+        .Drain => g.drain.press(mut c),
+        .Leap => g.leap.press(mut c),
+        .Artery => g.artery.press(mut c),
+        .Splatter => g.splatter.press(c),
+        .Swish => g.swish.press(mut c),
+        .Putt => g.putt.press(mut c),
+        .Pins => g.pins.press(mut c),
+        .Scalpel => g.scalpel.press(mut c),
+        .Mosquito => g.mosquito.press(mut c),
+        .Juggle => g.juggle.press(mut c),
+        .Ventricle => g.ventricle.press(mut c),
+        .Clot | .Cluster | .Skeleton | .Burst | .Antibody | .Claw | .Goblet | .Leech | .Platelet | .Plaque | .Phage | .Viral | .Faceoff | .Stretcher | .Tilt | .Airlift | .Ambulance => {},
+    }
+}
+
+/// And up again.
+pub fn Games.release(mut g: Games, k: Kind, mut c: Ctx) {
+    match k {
+        .Clot => g.clot.release(mut c),
+        .Cluster => g.cluster.release(mut c),
+        .Transfusion => g.pour.release(c),
+        .Swell => g.swell.release(mut c),
+        .Leap => g.leap.release(mut c),
+        .Artery => g.artery.release(mut c),
+        .Skeleton => g.skeleton.release(mut c),
+        .Splatter => g.splatter.release(mut c),
+        .Burst => g.burst.release(mut c),
+        .Swish => g.swish.release(mut c),
+        .Putt => g.putt.release(mut c),
+        .Pins => g.pins.release(mut c),
+        .Claw => g.claw.release(mut c),
+        .Plaque => g.plaque.release(mut c),
+        .Sort | .Types | .Snip | .Chain | .Flutter | .Flatline | .Marrow | .Needle | .Heartbeat | .Orbit | .Drain | .Scalpel | .Antibody | .Mosquito | .Juggle | .Goblet | .Leech | .Platelet | .Ventricle | .Phage | .Viral | .Faceoff | .Stretcher | .Tilt | .Airlift | .Ambulance => {},
+    }
+}
+
+/// One fixed physics step.
+pub fn Games.step(mut g: Games, k: Kind, mut c: Ctx) {
+    match k {
+        .Clot => g.clot.step(mut c),
+        .Sort => g.sort.step(mut c),
+        .Types => g.types.step(mut c),
+        .Cluster => g.cluster.step(mut c),
+        .Transfusion => g.pour.step(mut c),
+        .Snip => g.snip.step(mut c),
+        .Chain => g.chain.step(mut c),
+        .Swell => g.swell.step(mut c),
+        .Flutter => g.flutter.step(mut c),
+        .Flatline => g.flatline.step(mut c),
+        .Marrow => g.marrow.step(mut c),
+        .Needle => g.needle.step(mut c),
+        .Heartbeat => g.heartbeat.step(mut c),
+        .Orbit => g.orbit.step(mut c),
+        .Drain => g.drain.step(mut c),
+        .Leap => g.leap.step(mut c),
+        .Artery => g.artery.step(mut c),
+        .Skeleton => g.skeleton.step(mut c),
+        .Splatter => g.splatter.step(mut c),
+        .Burst => g.burst.step(mut c),
+        .Swish => g.swish.step(mut c),
+        .Putt => g.putt.step(mut c),
+        .Pins => g.pins.step(mut c),
+        .Scalpel => g.scalpel.step(mut c),
+        .Antibody => g.antibody.step(mut c),
+        .Mosquito => g.mosquito.step(mut c),
+        .Claw => g.claw.step(mut c),
+        .Juggle => g.juggle.step(mut c),
+        .Goblet => g.goblet.step(mut c),
+        .Leech => g.leech.step(mut c),
+        .Platelet => g.platelet.step(mut c),
+        .Plaque => g.plaque.step(mut c),
+        .Ventricle => g.ventricle.step(mut c),
+        .Phage => g.phage.step(mut c),
+        .Viral => g.viral.step(mut c),
+        .Faceoff => g.faceoff.step(mut c),
+        .Stretcher => g.stretcher.step(mut c),
+        .Tilt => g.tilt.step(mut c),
+        .Airlift => g.airlift.step(mut c),
+        .Ambulance => g.ambulance.step(mut c),
+    }
+}
+
+/// Shapes and liquid for this frame.
+pub fn Games.draw(mut g: Games, k: Kind, mut c: Ctx) {
+    match k {
+        .Clot => g.clot.draw(mut c),
+        .Sort => g.sort.draw(mut c),
+        .Types => g.types.draw(mut c),
+        .Cluster => g.cluster.draw(mut c),
+        .Transfusion => g.pour.draw(mut c),
+        .Snip => g.snip.draw(mut c),
+        .Chain => g.chain.draw(mut c),
+        .Swell => g.swell.draw(mut c),
+        .Flutter => g.flutter.draw(mut c),
+        .Flatline => g.flatline.draw(mut c),
+        .Marrow => g.marrow.draw(mut c),
+        .Needle => g.needle.draw(mut c),
+        .Heartbeat => g.heartbeat.draw(mut c),
+        .Orbit => g.orbit.draw(mut c),
+        .Drain => g.drain.draw(mut c),
+        .Leap => g.leap.draw(mut c),
+        .Artery => g.artery.draw(mut c),
+        .Skeleton => g.skeleton.draw(mut c),
+        .Splatter => g.splatter.draw(mut c),
+        .Burst => g.burst.draw(mut c),
+        .Swish => g.swish.draw(mut c),
+        .Putt => g.putt.draw(mut c),
+        .Pins => g.pins.draw(mut c),
+        .Scalpel => g.scalpel.draw(mut c),
+        .Antibody => g.antibody.draw(mut c),
+        .Mosquito => g.mosquito.draw(mut c),
+        .Claw => g.claw.draw(mut c),
+        .Juggle => g.juggle.draw(mut c),
+        .Goblet => g.goblet.draw(mut c),
+        .Leech => g.leech.draw(mut c),
+        .Platelet => g.platelet.draw(mut c),
+        .Plaque => g.plaque.draw(mut c),
+        .Ventricle => g.ventricle.draw(mut c),
+        .Phage => g.phage.draw(mut c),
+        .Viral => g.viral.draw(mut c),
+        .Faceoff => g.faceoff.draw(mut c),
+        .Stretcher => g.stretcher.draw(mut c),
+        .Tilt => g.tilt.draw(mut c),
+        .Airlift => g.airlift.draw(mut c),
+        .Ambulance => g.ambulance.draw(mut c),
+    }
+}

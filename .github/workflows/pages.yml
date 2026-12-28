@@ -51,6 +51,7 @@ jobs:
         run: |
           blood check --all-errors
           blood test pkg/kit
+          blood test pkg/arcade
 
       - name: Configure Pages
         id: pages

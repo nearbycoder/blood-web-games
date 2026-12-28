@@ -1,0 +1,213 @@
+/// Cluster: a bubble shooter. Three of a colour pop, and whatever hung from them falls.
+namespace arcade
+
+priv const CL_COLS: u64 = 8u64
+priv const CL_ROWS: u64 = 13u64
+priv const CL_R: f32 = 0.585
+priv const CL_DY: f32 = 1.0133
+priv const CL_Y: f32 = 11.7
+
+pub struct Cluster {
+    /// 0 is empty, otherwise a colour.
+    priv grid: Vec<u32>
+    priv odd: bool
+    priv x: f32, priv y: f32, priv vx: f32, priv vy: f32
+    priv live: bool
+    priv hue: u32
+    priv next: u32
+    priv miss: u32
+    priv ang: f32
+    priv slide: f32
+    priv shots: u32
+}
+
+pub fn Cluster.new() -> Cluster {
+    Cluster { grid: [], odd: false, x: 5.0, y: CL_Y, vx: 0.0, vy: 0.0, live: false, hue: 1u32, next: 2u32, miss: 0u32, ang: -1.57, slide: 0.0, shots: 0u32 }
+}
+
+priv fn Cluster.shifted(s: Cluster, row: u64) -> bool { (row % 2u64 == 1u64) != s.odd }
+
+priv fn Cluster.pos(s: Cluster, i: u64) -> (f32, f32) {
+    let row = i / CL_COLS
+    let o: f32 = if s.shifted(row) { CL_R } else { 0.0 }
+    (CL_R + 0.03 + (i % CL_COLS).to_f32() * CL_R * 2.0 + o, 1.35 + row.to_f32() * CL_DY)
+}
+
+priv fn cl_hues(shots: u32) -> u32 { if shots > 45u32 { 5u32 } else { 4u32 } }
+
+pub fn Cluster.start(mut s: Cluster, mut c: Ctx) {
+    c.open(kit.SCENE_TILES, 15.0)
+    s.odd = false
+    s.shots = 0u32
+    s.grid.clear()
+    for i in 0u64..(CL_COLS * CL_ROWS) {
+        // Colours come in clumps, so the first shots pay off.
+        let same = i > 0u64 && c.rng.below(5u32) < 2u32
+        s.grid.push(if i >= CL_COLS * 5u64 { 0u32 } else if same { s.grid[i - 1u64] } else { 1u32 + c.rng.below(4u32) })
+    }
+    s.hue = 1u32 + c.rng.below(4u32)
+    s.next = 1u32 + c.rng.below(4u32)
+    s.miss = 0u32
+    s.live = false
+    s.slide = 0.0
+}
+
+pub fn Cluster.release(mut s: Cluster, mut c: Ctx) {
+    if s.live || c.over { return }
+    let (sn, cs) = std.f32.sin_cos(s.ang)
+    s.live = true
+    s.x = 5.0
+    s.y = CL_Y
+    s.vx = cs * 17.0
+    s.vy = sn * 17.0
+    s.shots += 1u32
+    c.sfx.play(kit.SFX_DRIP, 0.45, 0.9)
+}
+
+priv fn Cluster.near(s: Cluster, i: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let (x, y) = s.pos(i)
+    let row = i / CL_COLS
+    let from = if row > 0u64 { (row - 1u64) * CL_COLS } else { 0u64 }
+    let to = std.num.min(CL_ROWS, row + 2u64) * CL_COLS
+    for j in from..to {
+        if j == i { continue }
+        let (a, b) = s.pos(j)
+        if std.f32.hypot(a - x, b - y) < CL_R * 2.2 { out.push(j) }
+    }
+    out
+}
+
+/// Everything joined to `from`; only one colour when `hue` is not 0.
+priv fn Cluster.flood(s: Cluster, from: Vec<u64>, hue: u32) -> Vec<bool> {
+    let seen: Vec<bool> = []
+    for _ in 0..s.grid.len() { seen.push(false) }
+    let open: Vec<u64> = []
+    for q in 0..from.len() { let i: u64 = from[q]; seen[i] = true; open.push(i) }
+    while !open.is_empty() {
+        let i: u64 = open[open.len() - 1u64]
+        open.truncate(open.len() - 1u64)
+        let near = s.near(i)
+        for q in 0..near.len() {
+            let j: u64 = near[q]
+            if seen[j] || s.grid[j] == 0u32 || hue != 0u32 && s.grid[j] != hue { continue }
+            seen[j] = true
+            open.push(j)
+        }
+    }
+    seen
+}
+
+priv fn Cluster.pop(mut s: Cluster, mut c: Ctx, i: u64, power: f32) {
+    let (x, y) = s.pos(i)
+    c.f.burst(mut c.rng, x, y, 0.3, 11u32, 0.0, -1.0, 4.0 * power, if s.grid[i] == 2u32 { 1.0 } else { 0.0 }, 1.7)
+    s.grid[i] = 0u32
+}
+
+priv fn Cluster.land(mut s: Cluster, mut c: Ctx) {
+    s.live = false
+    let best: u64 = 0u64
+    let far: f32 = 99.0
+    for i in 0..s.grid.len() {
+        if s.grid[i] != 0u32 { continue }
+        let (x, y) = s.pos(i)
+        let d = std.f32.hypot(x - s.x, y - s.y)
+        if d < far { far = d; best = i }
+    }
+    s.grid[best] = s.hue
+    s.hue = s.next
+    s.next = 1u32 + c.rng.below(cl_hues(s.shots))
+    let same = s.flood([best], s.grid[best])
+    let n: u32 = 0u32
+    for i in 0..same.len() { if same[i] { n += 1u32 } }
+    if n >= 3u32 {
+        for i in 0..same.len() { if same[i] { s.pop(mut c, i, 1.0) } }
+        let roots: Vec<u64> = []
+        for i in 0u64..CL_COLS { if s.grid[i] != 0u32 { roots.push(i) } }
+        let held = s.flood(roots, 0u32)
+        let loose: u32 = 0u32
+        for i in 0..held.len() { if s.grid[i] != 0u32 && !held[i] { s.pop(mut c, i, 1.4); loose += 1u32 } }
+        c.score += n * 10u32 + loose * 25u32
+        c.sfx.play(kit.SFX_SPLAT, 0.8, 1.1)
+        c.shake = 0.02 * std.num.min(8u32, n + loose).to_f32()
+        if loose > 0u32 { c.ping(loose + 3u32) }
+        s.miss = 0u32
+    } else {
+        c.sfx.play(kit.SFX_THUD, 0.4, 1.7)
+        s.miss += 1u32
+    }
+    let any = false
+    for i in 0..s.grid.len() { if s.grid[i] != 0u32 { any = true } }
+    let patience = if s.shots > 40u32 { 3u32 } else { 4u32 }
+    if s.miss >= patience || !any {
+        if !any { c.score += 300u32; c.ping(13u32) }
+        s.miss = 0u32
+        for _ in 0u32..(if any { 1u32 } else { 4u32 }) {
+            for k in CL_COLS..s.grid.len() { let i = s.grid.len() - 1u64 + CL_COLS - k; let v: u32 = s.grid[i - CL_COLS]; s.grid[i] = v }
+            for i in 0u64..CL_COLS { s.grid[i] = 1u32 + c.rng.below(cl_hues(s.shots)) }
+            s.odd = !s.odd
+        }
+        s.slide = 1.0
+        c.sfx.play(kit.SFX_THUD, 0.6, 0.7)
+    }
+    for i in (CL_COLS * 9u64)..s.grid.len() { if s.grid[i] != 0u32 { c.lose("The pack got through"); return } }
+}
+
+pub fn Cluster.step(mut s: Cluster, mut c: Ctx) {
+    c.flow()
+    s.slide = kit.ease(s.slide, 0.0, 10.0, DT)
+    if !c.over { s.ang = kit.clampf(std.f32.atan2(std.f32.min(-0.3, c.py - CL_Y), c.px - 5.0), -2.95, -0.19) }
+    if !s.live { return }
+    s.x += s.vx * DT
+    s.y += s.vy * DT
+    if s.x < CL_R { s.x = CL_R; s.vx = std.f32.abs(s.vx) }
+    if s.x > 10.0 - CL_R { s.x = 10.0 - CL_R; s.vx = 0.0 - std.f32.abs(s.vx) }
+    if s.y < 1.35 { s.land(mut c); return }
+    for i in 0..s.grid.len() {
+        if s.grid[i] == 0u32 { continue }
+        let (x, y) = s.pos(i)
+        if std.f32.hypot(x - s.x, y - s.y) < CL_R * 1.72 { s.land(mut c); return }
+    }
+}
+
+priv fn cl_cell(mut g: kit.Gfx, k: u32, x: f32, y: f32, r: f32) {
+    if k == 1u32 { red_cell(mut g, x, y, r, 0.2) }
+    else if k == 2u32 { plasma(mut g, x, y, r) }
+    else if k == 3u32 { g.drop(x, y, r, r, 0.0, vein(), vein_dark()) }
+    else if k == 4u32 { white_cell(mut g, x, y, r, 0.5) }
+    else { g.drop(x, y, r, r, 0.0, kit.hex(0x7fae52u32), kit.hex(0x3f6424u32)) }
+}
+
+pub fn Cluster.draw(s: Cluster, mut c: Ctx) {
+    c.pool(12.7)
+    c.rails(0.7, 12.9)
+    let limit = 1.35 + 8.6 * CL_DY
+    for i in 0u32..15u32 { c.g.block(0.5 + i.to_f32() * 0.643, limit, 0.16, 0.025, 0.0, 0.02, 0.0, blood().fade(0.45), blood().fade(0.0)) }
+    for i in 0..s.grid.len() {
+        if s.grid[i] == 0u32 { continue }
+        let (x, y) = s.pos(i)
+        cl_cell(mut c.g, s.grid[i], x, y - s.slide * CL_DY, CL_R - 0.02)
+    }
+    let (sn, cs) = std.f32.sin_cos(s.ang)
+    if !c.over && !s.live {
+        // The aim line bounces off the rails once or twice.
+        let x: f32 = 5.0
+        let y = CL_Y
+        let dx = cs * 0.42
+        for i in 1u32..24u32 {
+            x += dx
+            y += sn * 0.42
+            if x < CL_R || x > 10.0 - CL_R { dx = 0.0 - dx; x += dx }
+            if y < 1.5 { break }
+            c.g.disc(x, y, 0.075, blood().fade(0.75 - i.to_f32() * 0.025))
+        }
+    }
+    c.g.fluid(c.f)
+    c.g.over_liquid()
+    c.g.block(5.0 + cs * 0.5, CL_Y + sn * 0.5, 0.75, 0.42, s.ang, 0.14, 0.0, steel(), steel_dark())
+    c.g.disc(5.0, CL_Y, 0.78, bone())
+    if s.live { cl_cell(mut c.g, s.hue, s.x, s.y, CL_R - 0.02) } else { cl_cell(mut c.g, s.hue, 5.0, CL_Y, CL_R - 0.02) }
+    c.g.disc(7.0, CL_Y + 0.25, 0.42, bone().fade(0.9))
+    cl_cell(mut c.g, s.next, 7.0, CL_Y + 0.25, 0.32)
+    for i in 0u32..(4u32 - std.num.min(4u32, s.miss)) { c.g.disc(3.3 - i.to_f32() * 0.36, CL_Y + 0.3, 0.11, blood()) }
+}

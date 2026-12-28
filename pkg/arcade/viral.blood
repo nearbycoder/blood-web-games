@@ -1,0 +1,155 @@
+/// Viral: rows of viruses march down the vessel. The syringe fires by itself; you do the dodging.
+namespace arcade
+
+@derive(Copy)
+priv struct Vir { cx: f32, cy: f32, hp: u32, tough: bool }
+@derive(Copy)
+priv struct Spit { x: f32, y: f32, v: f32 }
+
+pub struct Viral {
+    priv ranks: Vec<Vir>
+    priv shots: Vec<(f32, f32)>
+    priv spit: Vec<Spit>
+    priv ox: f32, priv oy: f32
+    priv dir: f32
+    priv x: f32
+    priv wait: f32
+    priv spit_t: f32
+    priv lives: u32
+    priv safe: f32
+    priv level: u32
+    priv gift: Spit
+    priv power: f32
+}
+
+priv const VR_Y: f32 = 11.6
+
+pub fn Viral.new() -> Viral {
+    Viral { ranks: [], shots: [], spit: [], ox: 0.0, oy: 0.0, dir: 1.0, x: 5.0, wait: 0.0, spit_t: 1.0, lives: 3u32, safe: 0.0, level: 0u32, gift: Spit { x: 0.0, y: 99.0, v: 0.0 }, power: 0.0 }
+}
+
+priv fn Viral.lay(mut s: Viral) {
+    s.ranks.clear()
+    s.spit.clear()
+    let rows = 3u32 + std.num.min(3u32, s.level)
+    for r in 0u32..rows {
+        for k in 0u32..7u32 {
+            let tough = r == 0u32 && s.level > 0u32
+            s.ranks.push(Vir { cx: 1.6 + k.to_f32() * 1.13, cy: 1.7 + r.to_f32() * 1.05, hp: if tough { 3u32 } else { 1u32 }, tough })
+        }
+    }
+    s.ox = 0.0
+    s.oy = 0.0
+    s.dir = 1.0
+}
+
+pub fn Viral.start(mut s: Viral, mut c: Ctx) {
+    c.open(kit.SCENE_ARTERY, 13.0)
+    s.level = 0u32
+    s.lives = 3u32
+    s.shots.clear()
+    s.x = 5.0
+    s.safe = 1.0
+    s.gift = Spit { x: 0.0, y: 99.0, v: 0.0 }
+    s.power = 0.0
+    s.lay()
+}
+
+pub fn Viral.step(mut s: Viral, mut c: Ctx) {
+    c.flow()
+    if c.over { return }
+    s.safe = std.f32.max(0.0, s.safe - DT)
+    s.power = std.f32.max(0.0, s.power - DT)
+    if c.kx != 0.0 { c.px = s.x + c.kx }
+    s.x = kit.ease(s.x, kit.clampf(c.px, 0.6, 9.4), 18.0, DT)
+    s.wait -= DT
+    if s.wait <= 0.0 {
+        s.wait = if s.power > 0.0 { 0.12 } else { 0.27 }
+        s.shots.push((s.x, VR_Y - 0.9))
+        c.sfx.play(kit.SFX_DRIP, 0.18, 1.5)
+    }
+    // The fewer there are, the faster they come.
+    let n = s.ranks.len()
+    let pace = 0.55 + 0.12 * s.level.to_f32() + 1.9 / (1.0 + n.to_f32() * 0.16)
+    s.ox += s.dir * pace * DT
+    let lo: f32 = 99.0
+    let hi: f32 = -99.0
+    let low: f32 = 0.0
+    for i in 0..n { let v: Vir = s.ranks[i]; lo = std.f32.min(lo, v.cx); hi = std.f32.max(hi, v.cx); low = std.f32.max(low, v.cy) }
+    if hi + s.ox > 9.5 && s.dir > 0.0 || lo + s.ox < 0.5 && s.dir < 0.0 { s.dir = 0.0 - s.dir; s.oy += 0.34 }
+    if low + s.oy > VR_Y - 0.7 { c.splash(s.x, VR_Y, 1.4, 0.0); c.lose("They got through"); return }
+    let q: u64 = 0u64
+    while q < s.shots.len() {
+        s.shots[q].1 -= 14.0 * DT
+        let (x, y) = s.shots[q]
+        let gone = y < 0.0
+        let i: u64 = 0u64
+        while !gone && i < s.ranks.len() {
+            let v: Vir = s.ranks[i]
+            let vx = v.cx + s.ox
+            let vy = v.cy + s.oy
+            if std.f32.hypot(vx - x, vy - y) < 0.5 {
+                gone = true
+                s.ranks[i].hp -= 1u32
+                if v.hp == 1u32 {
+                    c.score += if v.tough { 30u32 } else { 10u32 }
+                    c.splash(vx, vy, 0.4, 0.0)
+                    if s.gift.y > 20.0 && c.rng.below(14u32) == 0u32 { s.gift = Spit { x: vx, y: vy, v: 2.6 } }
+                    cut(mut s.ranks, i)
+                } else { c.sfx.play(kit.SFX_THUD, 0.4, 2.0) }
+            }
+            i += 1u64
+        }
+        if gone { cut(mut s.shots, q) } else { q += 1u64 }
+    }
+    if s.ranks.is_empty() { s.level += 1u32; c.score += 100u32; c.ping(13u32); s.lay(); s.safe = 1.0; return }
+    s.spit_t -= DT
+    if s.spit_t <= 0.0 {
+        s.spit_t = std.f32.max(0.35, 1.25 - 0.12 * s.level.to_f32()) * c.rng.range(0.6, 1.4)
+        let v: Vir = s.ranks[c.rng.below(s.ranks.len().to_u32()).to_u64()]
+        s.spit.push(Spit { x: v.cx + s.ox, y: v.cy + s.oy + 0.4, v: 4.2 + 0.25 * s.level.to_f32() })
+    }
+    let k: u64 = 0u64
+    while k < s.spit.len() {
+        s.spit[k].y += s.spit[k].v * DT
+        let p: Spit = s.spit[k]
+        if s.safe <= 0.0 && std.f32.abs(p.x - s.x) < 0.42 && p.y > VR_Y - 0.6 && p.y < VR_Y + 0.6 {
+            s.lives -= 1u32
+            s.safe = 1.6
+            c.splash(s.x, VR_Y, 1.1, 0.0)
+            c.shake = 0.25
+            s.spit.clear()
+            if s.lives == 0u32 { c.lose("Overrun") }
+            return
+        }
+        if p.y > 12.6 { c.wave.kick(p.x, -3.0); cut(mut s.spit, k) } else { k += 1u64 }
+    }
+    if s.gift.y < 20.0 {
+        s.gift.y += s.gift.v * DT
+        if std.f32.hypot(s.gift.x - s.x, s.gift.y - VR_Y) < 0.85 { s.power = 6.0; s.gift.y = 99.0; c.score += 20u32; c.splash(s.x, VR_Y - 0.4, 0.4, 1.0); c.ping(11u32) }
+        else if s.gift.y > 12.8 { s.gift.y = 99.0 }
+    }
+}
+
+pub fn Viral.draw(s: Viral, mut c: Ctx) {
+    c.pool(12.7)
+    c.rails(0.9, 12.9)
+    c.lives(s.lives, 3u32)
+    for i in 0..s.ranks.len() {
+        let v: Vir = s.ranks[i]
+        let y = v.cy + s.oy + 0.06 * std.f32.sin(c.t * 4.0 + v.cx * 2.0)
+        if v.tough { c.g.disc(v.cx + s.ox, y, 0.45, if v.hp == 3u32 { bone() } else if v.hp == 2u32 { bone().fade(0.6) } else { bone().fade(0.25) }) }
+        germ(mut c.g, v.cx + s.ox, y, 0.31, std.f32.sin(c.t * 2.0) * 0.3 + v.cy)
+    }
+    for i in 0..s.shots.len() { let (x, y) = s.shots[i]; white_cell(mut c.g, x, y, 0.15, c.t * 9.0) }
+    for i in 0..s.spit.len() { let p: Spit = s.spit[i]; c.g.drop(p.x, p.y, 0.13, 0.22, 0.0, germ_skin(), germ_dark()) }
+    if s.gift.y < 20.0 { plasma(mut c.g, s.gift.x, s.gift.y, 0.3) }
+    if !c.over && (s.safe <= 0.0 || (c.t * 12.0).to_u32() % 2u32 == 0u32) {
+        c.g.line(s.x, VR_Y - 0.55, s.x, VR_Y - 1.05, 0.045, steel_dark())
+        c.g.block(s.x, VR_Y - 0.48, 0.16, 0.12, 0.0, 0.04, 0.0, steel(), steel_dark())
+        c.g.glass(s.x, VR_Y, 0.33, 0.5, 0.0, 0.1)
+        c.g.block(s.x, VR_Y + 0.08, 0.25, 0.36, 0.0, 0.08, 0.0, if s.power > 0.0 { gold() } else { kit.hex(0xc91226u32) }, if s.power > 0.0 { gold_dark() } else { deep() })
+        c.g.block(s.x, VR_Y + 0.55, 0.45, 0.08, 0.0, 0.06, 0.0, bone(), bone_shade())
+    }
+    c.g.fluid(c.f)
+}

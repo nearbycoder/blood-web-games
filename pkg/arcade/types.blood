@@ -1,0 +1,145 @@
+/// Blood Type: pop groups of matching cells. Big groups pay better and give taps back.
+namespace arcade
+
+priv const TY_COLS: u64 = 7u64
+priv const TY_ROWS: u64 = 8u64
+priv const TY_SIZE: f32 = 1.36
+
+pub struct Types {
+    priv grid: Vec<u32>
+    /// How far above its slot each cell still is, and how fast it falls.
+    priv up: Vec<f32>
+    priv vel: Vec<f32>
+    priv mark: Vec<bool>
+    priv taps: u32
+    priv hues: u32
+}
+
+pub fn Types.new() -> Types { Types { grid: [], up: [], vel: [], mark: [], taps: 15u32, hues: 4u32 } }
+
+pub fn Types.start(mut s: Types, mut c: Ctx) {
+    c.open(kit.SCENE_TILES, 15.0)
+    s.grid.clear()
+    s.up.clear()
+    s.vel.clear()
+    s.mark.clear()
+    for i in 0u64..(TY_COLS * TY_ROWS) {
+        s.grid.push(c.rng.below(4u32))
+        s.up.push(9.0 + (TY_ROWS - i / TY_COLS).to_f32() * 0.5 + c.rng.range(0.0, 0.7))
+        s.vel.push(0.0)
+        s.mark.push(false)
+    }
+    s.taps = 15u32
+    s.hues = 4u32
+}
+
+priv fn ty_pos(i: u64) -> (f32, f32) { (5.0 + ((i % TY_COLS).to_f32() - 3.0) * TY_SIZE, 1.75 + (i / TY_COLS).to_f32() * TY_SIZE) }
+
+/// Marks the group under cell `at` and returns its size.
+priv fn Types.group(mut s: Types, at: u64) -> u32 {
+    for i in 0..s.mark.len() { s.mark[i] = false }
+    let hue = s.grid[at]
+    let open: Vec<u64> = [at]
+    s.mark[at] = true
+    let n: u32 = 0u32
+    while !open.is_empty() {
+        let i: u64 = open[open.len() - 1u64]
+        open.truncate(open.len() - 1u64)
+        n += 1u32
+        let x = i % TY_COLS
+        let y = i / TY_COLS
+        let near: Vec<u64> = []
+        if x > 0u64 { near.push(i - 1u64) }
+        if x + 1u64 < TY_COLS { near.push(i + 1u64) }
+        if y > 0u64 { near.push(i - TY_COLS) }
+        if y + 1u64 < TY_ROWS { near.push(i + TY_COLS) }
+        for q in 0..near.len() {
+            let j: u64 = near[q]
+            if !s.mark[j] && s.grid[j] == hue { s.mark[j] = true; open.push(j) }
+        }
+    }
+    n
+}
+
+pub fn Types.press(mut s: Types, mut c: Ctx) {
+    if c.over || s.taps == 0u32 { return }
+    let col = std.f32.floor((c.px - 5.0) / TY_SIZE + 3.5)
+    let row = std.f32.floor((c.py - 1.75) / TY_SIZE + 0.5)
+    if col < 0.0 || row < 0.0 || col >= TY_COLS.to_f32() || row >= TY_ROWS.to_f32() { return }
+    let at = row.to_u64() * TY_COLS + col.to_u64()
+    if s.up[at] > 0.3 { return }
+    let n = s.group(at)
+    if n < 2u32 { c.sfx.play(kit.SFX_THUD, 0.4, 1.4); return }
+    s.taps -= 1u32
+    c.score += n * n
+    if n >= 5u32 { s.taps = std.num.min(20u32, s.taps + 1u32); c.ping(n) }
+    if n >= 9u32 { s.taps = std.num.min(20u32, s.taps + 1u32) }
+    if c.score > 900u32 { s.hues = 5u32 }
+    let kind: f32 = if s.grid[at] == 1u32 { 1.0 } else { 0.0 }
+    for i in 0..s.mark.len() {
+        if !s.mark[i] { continue }
+        let (x, y) = ty_pos(i)
+        c.f.burst(mut c.rng, x, y, 0.35, 9u32, 0.0, -2.0, 4.5, kind, 1.6)
+    }
+    c.sfx.play(kit.SFX_SPLAT, std.f32.min(0.9, 0.35 + 0.06 * n.to_f32()), std.f32.max(0.6, 1.4 - 0.06 * n.to_f32()))
+    c.shake = std.f32.min(0.16, 0.012 * n.to_f32())
+    // Each column drops into the holes, and new cells rain in on top.
+    for x in 0u64..TY_COLS {
+        let fall: u64 = 0u64
+        for k in 0u64..TY_ROWS {
+            let y = TY_ROWS - 1u64 - k
+            let i = y * TY_COLS + x
+            if s.mark[i] { fall += 1u64; continue }
+            if fall == 0u64 { continue }
+            let j = i + fall * TY_COLS
+            let hue: u32 = s.grid[i]
+            let up: f32 = s.up[i]
+            s.grid[j] = hue
+            s.up[j] = up + fall.to_f32() * TY_SIZE
+            s.vel[j] = 0.0
+        }
+        for y in 0u64..fall {
+            let i = y * TY_COLS + x
+            s.grid[i] = c.rng.below(s.hues)
+            s.up[i] = fall.to_f32() * TY_SIZE + 1.6 + (fall - y).to_f32() * 0.15
+            s.vel[i] = 0.0
+        }
+    }
+    for i in 0..s.mark.len() { s.mark[i] = false }
+}
+
+pub fn Types.step(mut s: Types, mut c: Ctx) {
+    c.flow()
+    let still = true
+    for i in 0..s.up.len() {
+        if s.up[i] <= 0.0 && s.vel[i] == 0.0 { continue }
+        still = false
+        s.vel[i] += 34.0 * DT
+        s.up[i] -= s.vel[i] * DT
+        if s.up[i] <= 0.0 {
+            s.up[i] = 0.0
+            // One small bounce.
+            if s.vel[i] > 4.0 { s.vel[i] = s.vel[i] * -0.22 } else { s.vel[i] = 0.0 }
+        }
+    }
+    if still && s.taps == 0u32 { c.lose("Out of taps") }
+}
+
+pub fn Types.draw(s: Types, mut c: Ctx) {
+    c.pool(12.9)
+    c.g.block(5.0, 1.75 + 3.5 * TY_SIZE, 3.5 * TY_SIZE + 0.18, 4.0 * TY_SIZE + 0.18, 0.0, 0.4, 0.0, bone().fade(0.75), bone_shade().fade(0.5))
+    let r = TY_SIZE * 0.46
+    for i in 0..s.grid.len() {
+        let (x, y0) = ty_pos(i)
+        let y = y0 - s.up[i]
+        if y < c.g.top() - 1.0 { continue }
+        let k = s.grid[i]
+        if k == 0u32 { red_cell(mut c.g, x, y, r, 0.3) }
+        else if k == 1u32 { plasma(mut c.g, x, y, r) }
+        else if k == 2u32 { white_cell(mut c.g, x, y, r, 0.4) }
+        else if k == 3u32 { c.g.drop(x, y, r, r, 0.0, vein(), vein_dark()) }
+        else { c.g.drop(x, y, r, r, 0.0, kit.hex(0xe88fa5u32), kit.hex(0xa33a5cu32)) }
+    }
+    for i in 0u32..s.taps { c.g.drop(5.0 + (i.to_f32() - (s.taps.to_f32() - 1.0) * 0.5) * 0.44, 12.32, 0.15, 0.19, 0.0, kit.hex(0xc91226u32), deep()) }
+    c.g.fluid(c.f)
+}

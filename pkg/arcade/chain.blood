@@ -1,0 +1,124 @@
+/// Chain Reaction: one tap sets off a burst, and every cell it touches bursts too.
+namespace arcade
+
+@derive(Copy)
+priv struct Mote { x: f32, y: f32, vx: f32, vy: f32, kind: u32 }
+@derive(Copy)
+priv struct Boom { x: f32, y: f32, t: f32, kind: u32 }
+
+pub struct Chain {
+    priv motes: Vec<Mote>
+    priv booms: Vec<Boom>
+    priv level: u32
+    priv goal: u32
+    priv hits: u32
+    priv used: bool
+    priv rest: f32
+}
+
+pub fn Chain.new() -> Chain { Chain { motes: [], booms: [], level: 0u32, goal: 1u32, hits: 0u32, used: false, rest: 0.0 } }
+
+priv fn Chain.lay(mut s: Chain, mut c: Ctx) {
+    s.motes.clear()
+    s.booms.clear()
+    let n = 12u32 + std.num.min(38u32, s.level * 4u32)
+    let share = std.f32.min(0.86, 0.12 + s.level.to_f32() * 0.085)
+    s.goal = std.num.max(1u32, (n.to_f32() * share).to_u32())
+    for i in 0u32..n {
+        let (sn, cs) = std.f32.sin_cos(c.rng.range(0.0, std.f32.TAU))
+        let v = c.rng.range(1.2, 2.3)
+        s.motes.push(Mote { x: c.rng.range(0.6, 9.4), y: c.rng.range(1.4, 11.6), vx: cs * v, vy: sn * v, kind: i % 4u32 })
+    }
+    s.hits = 0u32
+    s.used = false
+    s.rest = 0.0
+}
+
+pub fn Chain.start(mut s: Chain, mut c: Ctx) {
+    c.open(kit.SCENE_ARTERY, 3.0)
+    s.level = 0u32
+    s.lay(mut c)
+}
+
+pub fn Chain.press(mut s: Chain, mut c: Ctx) {
+    if s.used || c.over || c.py < 0.7 || c.py > 12.4 { return }
+    s.used = true
+    s.booms.push(Boom { x: c.px, y: c.py, t: 0.0, kind: 0u32 })
+    c.splash(c.px, c.py, 0.6, 0.0)
+}
+
+priv fn boom_r(t: f32) -> f32 {
+    // Swell, hold, then shrink away.
+    if t < 0.35 { 1.12 * std.f32.sin(t / 0.35 * std.f32.HALF_PI) } else if t < 1.35 { 1.12 } else { std.f32.max(0.0, 1.12 * (1.0 - (t - 1.35) / 0.3)) }
+}
+
+pub fn Chain.step(mut s: Chain, mut c: Ctx) {
+    c.flow()
+    for i in 0..s.motes.len() {
+        let m: Mote = s.motes[i]
+        s.motes[i].x += m.vx * DT
+        s.motes[i].y += m.vy * DT
+        if m.x < 0.3 { s.motes[i].vx = std.f32.abs(m.vx) }
+        if m.x > 9.7 { s.motes[i].vx = 0.0 - std.f32.abs(m.vx) }
+        if m.y < 1.0 { s.motes[i].vy = std.f32.abs(m.vy) }
+        if m.y > 12.0 { s.motes[i].vy = 0.0 - std.f32.abs(m.vy) }
+    }
+    let b: u64 = 0u64
+    while b < s.booms.len() {
+        s.booms[b].t += DT
+        let q: Boom = s.booms[b]
+        if q.t > 1.65 { cut(mut s.booms, b); continue }
+        let r = boom_r(q.t)
+        let i: u64 = 0u64
+        while i < s.motes.len() {
+            let m: Mote = s.motes[i]
+            if std.f32.hypot(m.x - q.x, m.y - q.y) < r + 0.2 {
+                s.hits += 1u32
+                c.score += s.hits
+                s.booms.push(Boom { x: m.x, y: m.y, t: 0.0, kind: m.kind })
+                c.f.burst(mut c.rng, m.x, m.y, 0.2, 10u32, 0.0, 0.0, 4.5, if m.kind == 1u32 { 1.0 } else { 0.0 }, 1.2)
+                c.sfx.play(kit.SFX_SPLAT, 0.5, 1.5 - 0.02 * std.num.min(30u32, s.hits).to_f32())
+                c.ping(s.hits)
+                cut(mut s.motes, i)
+            } else { i += 1u64 }
+        }
+        b += 1u64
+    }
+    if s.used && s.booms.is_empty() && !c.over {
+        s.rest += DT
+        if s.rest > 0.7 {
+            if s.hits >= s.goal { s.level += 1u32; c.score += 10u32; s.lay(mut c); c.ping(12u32) } else { c.lose("It fizzled out") }
+        }
+    }
+}
+
+pub fn Chain.draw(s: Chain, mut c: Ctx) {
+    c.pool(12.6)
+    c.rails(0.7, 12.9)
+    // The goal: one bead per cell needed, filled as they burst.
+    let wide = std.f32.min(0.34, 9.0 / s.goal.to_f32())
+    for i in 0u32..s.goal {
+        let x = 5.0 + (i.to_f32() - (s.goal.to_f32() - 1.0) * 0.5) * wide
+        let y: f32 = 0.42
+        if i < s.hits { c.g.disc(x, y, wide * 0.42, blood()) } else { c.g.disc(x, y, wide * 0.42, bone()) }
+    }
+    for i in 0..s.booms.len() {
+        let q: Boom = s.booms[i]
+        let r = boom_r(q.t)
+        for k in 0u32..8u32 {
+            let (sn, cs) = std.f32.sin_cos(k.to_f32() * 0.785 + q.t * 1.5 + q.x)
+            c.g.blob(q.x + cs * r * 0.62, q.y + sn * r * 0.62, r * 0.72, if q.kind == 1u32 { 1.0 } else { 0.0 })
+        }
+        c.g.blob(q.x, q.y, r * 1.1, if q.kind == 1u32 { 1.0 } else { 0.0 })
+    }
+    c.g.fluid(c.f)
+    c.g.over_liquid()
+    for i in 0..s.motes.len() {
+        let m: Mote = s.motes[i]
+        if m.kind == 0u32 { red_cell(mut c.g, m.x, m.y, 0.27, m.x) }
+        else if m.kind == 1u32 { plasma(mut c.g, m.x, m.y, 0.25) }
+        else if m.kind == 2u32 { white_cell(mut c.g, m.x, m.y, 0.29, m.y) }
+        else { c.g.drop(m.x, m.y, 0.25, 0.25, 0.0, vein(), vein_dark()) }
+    }
+    if !s.used && !c.over { c.g.ring(c.px, c.py, 1.12, 0.05, ink().fade(0.35)) }
+}

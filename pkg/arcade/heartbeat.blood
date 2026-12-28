@@ -1,0 +1,112 @@
+/// Heartbeat: tap as each ring closes on the heart. Miss three and it stops.
+namespace arcade
+
+@derive(Copy)
+priv struct Beat { r: f32, v: f32, soft: bool }
+
+pub struct Heartbeat {
+    priv beats: Vec<Beat>
+    priv next: f32
+    priv count: u32
+    priv lives: u32
+    priv combo: u32
+    priv pump: f32
+    priv good: f32
+    priv trace: Vec<f32>
+    priv tick: f32
+}
+
+priv const HB_R: f32 = 1.75
+priv const HB_Y: f32 = 5.9
+
+pub fn Heartbeat.new() -> Heartbeat { Heartbeat { beats: [], next: 1.0, count: 0u32, lives: 3u32, combo: 0u32, pump: 0.0, good: 0.0, trace: [], tick: 0.0 } }
+
+pub fn Heartbeat.start(mut s: Heartbeat, mut c: Ctx) {
+    c.open(kit.SCENE_TILES, 14.0)
+    s.beats.clear()
+    s.trace.clear()
+    for _ in 0u32..90u32 { s.trace.push(0.0) }
+    s.next = 0.8
+    s.count = 0u32
+    s.lives = 3u32
+    s.combo = 0u32
+    s.pump = 0.0
+}
+
+priv fn Heartbeat.slip(mut s: Heartbeat, mut c: Ctx) {
+    s.combo = 0u32
+    s.lives -= 1u32
+    c.sfx.play(kit.SFX_THUD, 0.8, 0.6)
+    c.shake = 0.18
+    s.good = -1.0
+    if s.lives == 0u32 {
+        for _ in 0u32..3u32 { c.splash(5.0 + c.rng.range(-0.7, 0.7), HB_Y + c.rng.range(-0.7, 0.7), 1.4, 0.0) }
+        c.lose("The beat dropped")
+    }
+}
+
+pub fn Heartbeat.press(mut s: Heartbeat, mut c: Ctx) {
+    if c.over || s.beats.is_empty() { return }
+    let b: Beat = s.beats[0]
+    let early = (b.r - HB_R) / b.v
+    if early > 0.42 { return }
+    shift(mut s.beats)
+    if std.f32.abs(early) > 0.15 { s.slip(mut c); return }
+    s.pump = 1.0
+    s.combo += 1u32
+    let perfect = std.f32.abs(early) < 0.06
+    s.good = if perfect { 1.0 } else { 0.4 }
+    c.score += (if perfect { 3u32 } else { 1u32 }) + std.num.min(5u32, s.combo / 10u32)
+    c.sfx.play(kit.SFX_THUD, 0.9, if s.combo % 2u32 == 0u32 { 1.0 } else { 1.25 })
+    if perfect { c.ping(s.combo % 14u32) }
+    c.f.burst(mut c.rng, 5.0, HB_Y - 1.5, 0.3, if perfect { 26u32 } else { 10u32 }, 0.0, -5.5, 3.0, if perfect { 1.0 } else { 0.0 }, 1.8)
+}
+
+pub fn Heartbeat.step(mut s: Heartbeat, mut c: Ctx) {
+    c.flow()
+    s.pump = kit.ease(s.pump, 0.0, 7.0, DT)
+    s.good = kit.ease(s.good, 0.0, 4.0, DT)
+    s.tick -= DT
+    if s.tick <= 0.0 {
+        s.tick += 0.022
+        shift(mut s.trace)
+        // The classic spike: a dip, a peak and a rebound.
+        let p = s.pump
+        s.trace.push(if p > 0.85 { -0.35 } else if p > 0.6 { 1.5 } else if p > 0.42 { -0.5 } else { p * 0.25 })
+    }
+    if c.over { return }
+    s.next -= DT
+    if s.next <= 0.0 {
+        let pace = std.f32.max(0.36, 0.92 - s.count.to_f32() * 0.0065)
+        s.count += 1u32
+        // After a warm-up, some beats come in quick pairs, like a real heart.
+        let pair = s.count > 12u32 && s.count % 4u32 == 0u32
+        s.next = if pair { pace * 0.5 } else { pace }
+        s.beats.push(Beat { r: HB_R + 4.6, v: 3.4 + std.f32.min(2.6, s.count.to_f32() * 0.022), soft: pair })
+    }
+    for i in 0..s.beats.len() { s.beats[i].r -= s.beats[i].v * DT }
+    if !s.beats.is_empty() && (HB_R - s.beats[0].r) / s.beats[0].v > 0.15 { shift(mut s.beats); s.slip(mut c) }
+}
+
+pub fn Heartbeat.draw(s: Heartbeat, mut c: Ctx) {
+    c.pool(12.7)
+    c.lives(s.lives, 3u32)
+    c.g.block(5.0, 11.1, 4.7, 0.95, 0.0, 0.3, 0.0, ink(), kit.hex(0x000000u32).fade(0.0))
+    for i in 1u64..s.trace.len() {
+        let x = 0.55 + i.to_f32() * 0.1
+        let k = i.to_f32() / s.trace.len().to_f32()
+        c.g.line(x - 0.1, 11.4 - s.trace[i - 1u64] * 0.55, x, 11.4 - s.trace[i] * 0.55, 0.05, kit.hex(0xf0304au32).fade(0.25 + 0.75 * k))
+    }
+    let target = if s.good > 0.05 { gold() } else if s.good < -0.05 { vein() } else { bone_shade() }
+    c.g.ring(5.0, HB_Y, HB_R + 0.09, 0.18, target)
+    for i in 0..s.beats.len() {
+        let b: Beat = s.beats[i]
+        let k = kit.clampf(1.0 - (b.r - HB_R) / 4.6, 0.0, 1.0)
+        c.g.ring(5.0, HB_Y, b.r, 0.07 + 0.11 * k, (if b.soft { gold_dark() } else { blood() }).fade(0.15 + 0.85 * k))
+    }
+    let limp: f32 = if c.over { 0.0 } else { 1.0 }
+    if limp > 0.0 { heart(mut c.g, 5.0, HB_Y + 0.05, 1.0 * (1.0 + 0.2 * s.pump), 0.0) }
+    c.g.fluid(c.f)
+    c.g.over_liquid()
+    if !c.over { eyes(mut c.g, 5.0, HB_Y - 0.15, 0.2 + 0.04 * s.pump, 0.0, if s.good < -0.05 { 1.0 } else { 0.1 }) }
+}

@@ -1,0 +1,198 @@
+/// Ambulance: hill climbing with a leaky blood bag. Gas, brake, and do not roll it.
+namespace arcade
+
+pub struct Ambulance {
+    priv x: f32, priv y: f32, priv a: f32
+    priv vx: f32, priv vy: f32, priv w: f32
+    priv spin: f32
+    priv fuel: f32
+    priv far: f32
+    priv cans: Vec<f32>
+    priv gems: Vec<f32>
+    priv placed: f32
+    priv cam: f32, priv cam_y: f32
+    priv bonus: u32
+    priv air: f32
+    priv seed: f32
+    priv down: [bool; 2]
+}
+
+pub fn Ambulance.new() -> Ambulance {
+    Ambulance { x: 2.5, y: 7.0, a: 0.0, vx: 0.0, vy: 0.0, w: 0.0, spin: 0.0, fuel: 1.0, far: 0.0, cans: [], gems: [], placed: 14.0, cam: 0.0, cam_y: 0.0, bonus: 0u32, air: 0.0, seed: 0.0, down: [false; 2] }
+}
+
+/// Ground height at `x`. Flat at the start, then steeper the further you go.
+priv fn Ambulance.ground(s: Ambulance, x: f32) -> f32 {
+    let k = kit.clampf((x - 7.0) / 14.0, 0.0, 1.0)
+    let hard = 0.62 + std.f32.min(1.0, std.f32.max(0.0, x) / 420.0) * 0.75
+    9.4 - k * hard * (1.15 * std.f32.sin(x * 0.42 + s.seed) + 0.75 * std.f32.sin(x * 0.23 + s.seed * 2.0 + 1.0) + 0.26 * std.f32.sin(x * 1.02 + s.seed))
+}
+
+pub fn Ambulance.start(mut s: Ambulance, mut c: Ctx) {
+    c.open(kit.SCENE_TILES, 14.0)
+    s.x = 2.5; s.y = 8.0; s.a = 0.0
+    s.vx = 0.0; s.vy = 0.0; s.w = 0.0
+    s.fuel = 1.0
+    s.far = 0.0
+    s.cans.clear()
+    s.gems.clear()
+    s.placed = 14.0
+    s.cam = 0.0
+    s.cam_y = 0.0
+    s.bonus = 0u32
+    s.air = 0.0
+    s.seed = c.rng.range(0.0, 6.0)
+}
+
+pub fn Ambulance.step(mut s: Ambulance, mut c: Ctx) {
+    c.flow()
+    if c.over { return }
+    while s.placed < s.x + 40.0 {
+        s.placed += c.rng.range(5.0, 9.0)
+        // Fuel thins out as you go.
+        if c.rng.unit() < 0.42 - std.f32.min(0.16, s.placed / 2400.0) { s.cans.push(s.placed) } else { s.gems.push(s.placed); s.gems.push(s.placed + 0.9); s.gems.push(s.placed + 1.8) }
+    }
+    let gas = if c.kx != 0.0 { c.kx } else if c.down && c.by_key { 1.0 } else { c.axis() }
+    let push = if s.fuel > 0.0 { gas } else { 0.0 }
+    s.fuel = std.f32.max(0.0, s.fuel - (0.018 + 0.03 * std.f32.abs(push)) * DT)
+    let (sn, cs) = std.f32.sin_cos(s.a)
+    let fx: f32 = 0.0
+    let fy: f32 = 14.0
+    let tq: f32 = 0.0
+    let touch = false
+    for i in 0u64..2u64 {
+        let ox: f32 = if i == 0u64 { -0.72 } else { 0.72 }
+        let rx = cs * ox - sn * 0.42
+        let ry = sn * ox + cs * 0.42
+        let wx = s.x + rx
+        let g = s.ground(wx)
+        let slope = (s.ground(wx + 0.05) - s.ground(wx - 0.05)) / 0.1
+        let l = std.f32.sqrt(1.0 + slope * slope)
+        // Ground normal points up and out.
+        let nx = slope / l
+        let ny = -1.0 / l
+        let pen = (s.y + ry + 0.4 - g) / l
+        s.down[i] = pen > -0.03
+        if pen <= 0.0 { continue }
+        touch = true
+        let pvx = s.vx - s.w * ry
+        let pvy = s.vy + s.w * rx
+        let vn = pvx * nx + pvy * ny
+        let n = std.f32.max(0.0, pen * 190.0 - vn * 11.0)
+        let tx = 0.0 - ny
+        let ty = nx
+        let vt = pvx * tx + pvy * ty
+        let goal = push * 11.5
+        let grip = kit.clampf((goal - vt) * (if push == 0.0 { 0.25 } else { 2.4 }), -0.95 * n, 0.95 * n)
+        let jx = nx * n + tx * grip
+        let jy = ny * n + ty * grip
+        fx += jx
+        fy += jy
+        // Drive acts near the axle line, so full gas lifts the nose without flipping the car.
+        tq += rx * ny * n - ry * nx * n + (rx * ty - ry * tx) * grip * 0.3
+        if push > 0.0 && c.rng.below(16u32) == 0u32 { c.f.add(wx - 0.2, g - 0.15, -2.0 - c.rng.range(0.0, 2.0), -2.5, 0.0, 0.7) }
+    }
+    // In the air, gas and brake tip the nose.
+    if !touch { tq -= push * 3.4; s.air += DT } else {
+        if s.air > 0.9 { let n = (s.air * 10.0).to_u32(); s.bonus += n; c.ping(8u32); c.f.burst(mut c.rng, s.x, s.y + 0.6, 0.6, 24u32, s.vx * 0.5, -3.0, 4.0, 1.0, 1.2); c.sfx.play(kit.SFX_THUD, 0.7, 0.8) }
+        s.air = 0.0
+    }
+    s.vx += fx * DT
+    s.vy += fy * DT
+    s.w += tq * 2.1 * DT
+    s.w -= s.w * 1.4 * DT
+    s.vx -= s.vx * 0.05 * DT
+    s.x += s.vx * DT
+    s.y += s.vy * DT
+    s.a += s.w * DT
+    s.spin += s.vx * DT / 0.4
+    if s.x < 0.8 { s.x = 0.8; s.vx = std.f32.max(0.0, s.vx) }
+    let i: u64 = 0u64
+    while i < s.cans.len() {
+        let x: f32 = s.cans[i]
+        if std.f32.hypot(x - s.x, s.ground(x) - 0.75 - s.y) < 1.15 { s.fuel = std.f32.min(1.0, s.fuel + 0.45); c.splash(x, s.ground(x) - 0.8, 0.6, 0.0); c.ping(5u32); cut(mut s.cans, i); continue }
+        if x < s.x - 20.0 { cut(mut s.cans, i); continue }
+        i += 1u64
+    }
+    let k: u64 = 0u64
+    while k < s.gems.len() {
+        let x: f32 = s.gems[k]
+        if std.f32.hypot(x - s.x, s.ground(x) - 0.9 - s.y) < 1.1 { s.bonus += 5u32; c.splash(x, s.ground(x) - 0.9, 0.25, 1.0); c.ping(s.bonus / 5u32 % 14u32); cut(mut s.gems, k); continue }
+        if x < s.x - 20.0 { cut(mut s.gems, k); continue }
+        k += 1u64
+    }
+    s.far = std.f32.max(s.far, s.x - 2.5)
+    c.score = s.far.to_u32() + s.bonus
+    s.cam = kit.ease(s.cam, std.f32.max(0.0, s.x - 3.2 + s.vx * 0.12), 6.0, DT)
+    s.cam_y = kit.ease(s.cam_y, kit.clampf(s.y - 8.0, -3.0, 2.0), 3.0, DT)
+    let roof_x = s.x + sn * 0.8
+    let roof_y = s.y - cs * 0.8
+    if roof_y > s.ground(roof_x) - 0.05 {
+        c.splash(s.x, s.y - 0.3, 1.5, 0.0)
+        c.splash(s.x, s.y - 0.6, 1.2, 0.0)
+        c.lose("Rolled it")
+    } else if s.fuel <= 0.0 && std.f32.abs(s.vx) < 0.12 && touch { c.lose("Out of blood") }
+}
+
+pub fn Ambulance.draw(s: Ambulance, mut c: Ctx) {
+    c.g.ox = std.f32.min(c.g.ox, c.g.css_w * 0.12) - s.cam * c.g.scale
+    c.g.oy -= s.cam_y * c.g.scale
+    c.pool(12.6 + s.cam_y)
+    let l = c.g.left() - 0.5
+    let r = c.g.right() + 0.5
+    // The hills are flesh with a skin on top, built from thin columns.
+    let x = std.f32.floor(l / 0.3) * 0.3
+    let py = s.ground(x)
+    while x < r {
+        let y = s.ground(x + 0.3)
+        let mid = (py + y) * 0.5
+        c.g.block(x + 0.15, mid + 4.0, 0.16, 4.0, 0.0, 0.0, 0.0, kit.hex(0xd9857eu32), ink().fade(0.0))
+        x += 0.3
+        py = y
+    }
+    x = std.f32.floor(l / 0.3) * 0.3
+    py = s.ground(x)
+    while x < r {
+        let y = s.ground(x + 0.3)
+        c.g.line(x, py + 0.1, x + 0.3, y + 0.1, 0.13, kit.hex(0xc91226u32))
+        x += 0.3
+        py = y
+    }
+    for i in 0..s.cans.len() {
+        let gx: f32 = s.cans[i]
+        if gx < l || gx > r { continue }
+        let y = s.ground(gx) - 0.85 + 0.08 * std.f32.sin(c.t * 3.0 + gx)
+        c.g.glass(gx, y, 0.38, 0.5, 0.0, 0.14)
+        c.g.block(gx, y + 0.08, 0.3, 0.36, 0.0, 0.1, 0.0, blood(), deep())
+        c.g.block(gx, y - 0.02, 0.15, 0.05, 0.0, 0.02, 0.0, bone(), bone().fade(0.0))
+        c.g.block(gx, y - 0.02, 0.05, 0.15, 0.0, 0.02, 0.0, bone(), bone().fade(0.0))
+    }
+    for i in 0..s.gems.len() { let gx: f32 = s.gems[i]; if gx > l && gx < r { plasma(mut c.g, gx, s.ground(gx) - 0.9, 0.22) } }
+    c.g.fluid(c.f)
+    c.g.over_liquid()
+    let (sn, cs) = std.f32.sin_cos(s.a)
+    let at_x = s.x
+    let at_y = s.y
+    // Body, cab, stripe, cross and lamp, all turned together.
+    c.g.block(at_x - cs * 0.22 + sn * 0.12, at_y - sn * 0.22 - cs * 0.12, 0.82, 0.5, s.a, 0.13, 0.0, bone(), bone_shade())
+    c.g.block(at_x + cs * 0.78 - sn * 0.1, at_y + sn * 0.78 + cs * 0.1, 0.36, 0.3, s.a, 0.13, 0.0, bone(), bone_shade())
+    c.g.block(at_x + cs * 0.68 + sn * 0.12, at_y + sn * 0.68 - cs * 0.12, 0.2, 0.16, s.a, 0.05, 0.0, kit.hex(0x9fb7c4u32), kit.hex(0x6c8794u32))
+    c.g.block(at_x - sn * 0.2, at_y + cs * 0.2, 1.08, 0.08, s.a, 0.02, 0.0, blood(), deep())
+    c.g.block(at_x - cs * 0.35 + sn * 0.2, at_y - sn * 0.35 - cs * 0.2, 0.2, 0.065, s.a, 0.02, 0.0, blood(), blood().fade(0.0))
+    c.g.block(at_x - cs * 0.35 + sn * 0.2, at_y - sn * 0.35 - cs * 0.2, 0.065, 0.2, s.a, 0.02, 0.0, blood(), blood().fade(0.0))
+    c.g.block(at_x + cs * 0.3 + sn * 0.68, at_y + sn * 0.3 - cs * 0.68, 0.16, 0.08, s.a, 0.07, 0.0, if (c.t * 6.0).to_u32() % 2u32 == 0u32 { blood() } else { vein() }, ink().fade(0.2))
+    for i in 0u32..2u32 {
+        let ox: f32 = if i == 0u32 { -0.72 } else { 0.72 }
+        let wx = at_x + cs * ox - sn * 0.42
+        let wy = std.f32.min(at_y + sn * ox + cs * 0.42, s.ground(at_x + cs * ox - sn * 0.42) - 0.36)
+        let (ws, wc) = std.f32.sin_cos(s.spin)
+        c.g.disc(wx, wy, 0.4, ink())
+        c.g.disc(wx, wy, 0.2, steel())
+        c.g.line(wx - wc * 0.15, wy - ws * 0.15, wx + wc * 0.15, wy + ws * 0.15, 0.04, ink())
+    }
+    // Fuel gauge stays with the screen.
+    let gx = s.cam + (if c.g.css_w * 0.12 < (c.g.css_w - 10.4 * c.g.scale) * 0.5 { (c.g.css_w * 0.5 - c.g.css_w * 0.12) / c.g.scale } else { 5.2 })
+    let gy = 0.42 + s.cam_y
+    c.g.line(gx - 2.0, gy, gx + 2.0, gy, 0.15, bone())
+    if s.fuel > 0.01 { c.g.line(gx - 2.0, gy, gx - 2.0 + 4.0 * s.fuel, gy, 0.10, blood()) }
+}

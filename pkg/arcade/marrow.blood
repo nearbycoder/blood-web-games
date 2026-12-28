@@ -1,0 +1,100 @@
+/// Marrow: stop each sliding slab on the one below. What hangs over is cut off.
+namespace arcade
+
+@derive(Copy)
+priv struct Slab { x: f32, hw: f32 }
+
+pub struct Marrow {
+    priv slabs: Vec<Slab>
+    priv x: f32
+    priv phase: f32
+    priv streak: u32
+    priv cam: f32
+}
+
+priv const MW_H: f32 = 0.33
+
+pub fn Marrow.new() -> Marrow { Marrow { slabs: [], x: 5.0, phase: 0.0, streak: 0u32, cam: 0.0 } }
+
+pub fn Marrow.start(mut s: Marrow, mut c: Ctx) {
+    c.open(kit.SCENE_TILES, 18.0)
+    s.slabs.clear()
+    s.slabs.push(Slab { x: 5.0, hw: 2.1 })
+    s.phase = 0.0
+    s.streak = 0u32
+    s.cam = 0.0
+}
+
+priv fn mw_y(i: u64) -> f32 { 11.9 - i.to_f32() * MW_H * 2.0 }
+
+pub fn Marrow.press(mut s: Marrow, mut c: Ctx) {
+    if c.over { return }
+    let n = s.slabs.len()
+    let p: Slab = s.slabs[n - 1u64]
+    let y = mw_y(n)
+    let d = s.x - p.x
+    if std.f32.abs(d) < 0.13 {
+        // Dead on: keep the width, and earn some back on a streak.
+        s.streak += 1u32
+        let grow: f32 = if s.streak >= 3u32 { 0.12 } else { 0.0 }
+        s.slabs.push(Slab { x: p.x, hw: std.f32.min(2.1, p.hw + grow) })
+        c.score += 2u32
+        c.ping(s.streak * 2u32)
+        c.f.burst(mut c.rng, p.x - p.hw, y, 0.15, 7u32, -3.0, -2.0, 2.0, 1.0, 1.0)
+        c.f.burst(mut c.rng, p.x + p.hw, y, 0.15, 7u32, 3.0, -2.0, 2.0, 1.0, 1.0)
+    } else {
+        s.streak = 0u32
+        let hw = p.hw - std.f32.abs(d) * 0.5
+        if hw <= 0.06 {
+            let _ = c.w.add(kit.Body { tag: 1u32, w: 1.0, ..kit.Body.block(s.x, y, p.hw, MW_H, 1.0) })
+            c.lose("Missed the stack")
+            return
+        }
+        let x = p.x + d * 0.5
+        s.slabs.push(Slab { x, hw })
+        c.score += 1u32
+        // The offcut tumbles away, bleeding marrow from the cut.
+        let g: f32 = if d > 0.0 { 1.0 } else { -1.0 }
+        let cut = std.f32.abs(d) * 0.5
+        let cx = x + g * (hw + cut)
+        let _ = c.w.add(kit.Body { tag: 1u32, vx: g * 1.6, w: g * 2.2, ..kit.Body.block(cx, y, std.f32.max(0.05, cut), MW_H, 1.0) })
+        c.f.burst(mut c.rng, x + g * hw, y, 0.2, 16u32, g * 2.0, -2.0, 3.5, 0.0, 1.6)
+        c.sfx.play(kit.SFX_SPLAT, 0.5, 1.2)
+        c.shake = 0.06
+    }
+    s.phase = if n % 2u64 == 0u64 { 0.0 } else { std.f32.PI }
+}
+
+pub fn Marrow.step(mut s: Marrow, mut c: Ctx) {
+    let n = s.slabs.len()
+    s.phase += DT * (1.5 + std.f32.min(1.7, n.to_f32() * 0.035))
+    s.x = 5.0 - 4.3 * std.f32.cos(s.phase)
+    s.cam = kit.ease(s.cam, std.f32.max(0.0, (n.to_f32() - 8.0) * MW_H * 2.0), 5.0, DT)
+    c.w.step(DT)
+    for i in 0..c.w.bodies.len() { if c.w.bodies[i].alive && c.w.bodies[i].y > 15.0 - s.cam { c.w.kill(i) } }
+    c.flow()
+}
+
+pub fn Marrow.draw(s: Marrow, mut c: Ctx) {
+    c.g.oy += s.cam * c.g.scale
+    c.pool(12.9 - s.cam)
+    c.g.block(5.0, 13.4, 2.4, 1.15, 0.0, 0.2, 0.0, steel(), steel_dark())
+    let n = s.slabs.len()
+    for i in (if n > 26u64 { n - 26u64 } else { 0u64 })..n {
+        let b: Slab = s.slabs[i]
+        let y = mw_y(i)
+        c.g.block(b.x, y, b.hw, MW_H - 0.02, 0.0, 0.12, 0.0, bone(), bone_shade())
+        c.g.block(b.x, y + 0.04, std.f32.max(0.03, b.hw - 0.16), 0.11, 0.0, 0.1, 0.0, kit.hex(0xc92a3au32), deep())
+    }
+    if !c.over {
+        let p: Slab = s.slabs[n - 1u64]
+        let y = mw_y(n)
+        c.g.block(s.x, y, p.hw, MW_H - 0.02, 0.0, 0.12, 0.0, bone(), bone_shade())
+        c.g.block(s.x, y + 0.04, std.f32.max(0.03, p.hw - 0.16), 0.11, 0.0, 0.1, 0.0, kit.hex(0xc92a3au32), deep())
+    }
+    for i in 0..c.w.bodies.len() {
+        let b: kit.Body = c.w.bodies[i]
+        if b.alive { c.g.block(b.x, b.y, b.hw, b.hh, b.a, 0.1, 0.0, bone(), bone_shade()) }
+    }
+    c.g.fluid(c.f)
+}

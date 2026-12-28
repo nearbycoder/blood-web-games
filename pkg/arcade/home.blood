@@ -33,6 +33,11 @@ pub struct Home {
     priv calm: bool
     priv stale: bool
     priv wet: bool
+    /// Best scores saved by the games, in home page order.
+    priv best: [u32; 40]
+    /// Where "Pick one for me" leads. Changes on every visit.
+    priv lucky: u64
+    priv drawn: bool
 }
 
 priv const WORD_UNITS: f32 = 4.24
@@ -41,6 +46,8 @@ priv const H_SIZE: u32 = 2u32
 priv const H_WORD: u32 = 3u32
 priv const H_CALM: u32 = 4u32
 priv const H_SCROLL: u32 = 5u32
+/// Saved scores arrive as this plus the game's place in the list.
+priv const H_BEST: u32 = 100u32
 
 pub fn home_new(base: str) -> Home {
     let h = Home {
@@ -48,7 +55,7 @@ pub fn home_new(base: str) -> Home {
         w: kit.World.new(0.0), wave: kit.Wave.new(), rng: kit.Rng.new(4021u32),
         hx: [], hy: [], x: [], y: [], vx: [], vy: [], word_x: 0.0, word_y: 0.0, word_w: 0.0,
         scroll: 0.0, depth: 0.0, px: -999.0, py: -999.0, qx: -999.0, qy: -999.0, stir: false,
-        bead: [0u64; 5], age: [-1.0f32; 5], t: 0.0, calm: false, stale: true, wet: false,
+        bead: [0u64; 5], age: [-1.0f32; 5], t: 0.0, calm: false, stale: true, wet: false, best: [0u32; 40], lucky: 6u64, drawn: false,
     }
     h.f.visc = 0.03
     h
@@ -133,6 +140,8 @@ pub fn home_init(mut h: Home, mut cmds: web.Cmds<HomeMsg>) {
     cmds.observe_resize(H_SIZE, "#blood")
     cmds.fonts_ready(H_WORD)
     cmds.subscribe(H_SCROLL, "scroll")
+    let list = all()
+    for i in 0..GAMES { cmds.storage_get(H_BEST + i.to_u32(), "blood-web-games.${info(list[i]).slug}") }
     cmds.raf(H_FRAME)
 }
 
@@ -230,6 +239,13 @@ pub fn home_notify(mut h: Home, kind: u32, req: u32, payload: str, mut cmds: web
     match web.HostEvent.decode(kind, req, payload) {
         .Frame(_, f) => {
             cmds.raf(H_FRAME)
+            if !h.drawn {
+                // The moment the page came up is as good as dice.
+                h.drawn = true
+                let dice = kit.Rng.new((f.now_ms * 1000.0).to_u32() | 1u32)
+                h.lucky = dice.below(GAMES.to_u32()).to_u64()
+                return true
+            }
             let dt = kit.clampf(f.dt_ms.to_f32() / 1000.0, 0.001, 0.033)
             let now = f.scroll_y.to_f32()
             let moved = now - h.scroll
@@ -271,6 +287,12 @@ pub fn home_notify(mut h: Home, kind: u32, req: u32, payload: str, mut cmds: web
             }
         }
         .WindowScroll(e) => { h.depth = (e.top / std.f64.max(1.0, e.scroll_h - e.client_h)).to_f32() }
+        .Storage(id, v) => {
+            let n = (std.num.parse_u64(v.trim()) ?? 0u64).to_u32()
+            if n == 0u32 || id < H_BEST || id >= H_BEST + GAMES.to_u32() { return false }
+            h.best[(id - H_BEST).to_u64()] = n
+            return true
+        }
         .Media(_, on) => { h.calm = on; h.stale = true }
         .GpuContextLost(_, lost) => { if lost { h.g.lost(); h.stale = true } }
         _ => {}
@@ -337,6 +359,34 @@ priv fn n1(v: f32) -> str {
     "$sign${u / 10i64}.${u % 10i64}"
 }
 
+priv const GROUPS: [str; 4] = ["Think", "One tap", "Aim", "Steer"]
+
+priv fn anchor(group: str) -> str { group.lower().replace(" ", "-") }
+
+priv fn card(mut v: web.View<HomeMsg>, base: str, i: Info, n: u32, best: u32) {
+    let d = drip_path(n)
+    v.a("$base/${i.slug}/") { v =>
+        v.class("card")
+        v.div { v =>
+            v.class("shot")
+            v.img("$base/shots/${i.slug}.webp", "") { v =>
+                v.width_attr("640")
+                v.height_attr("480")
+                v.attr("loading", if n < 6u32 { "eager" } else { "lazy" })
+            }
+            v.svg("0 0 400 120") { v =>
+                v.class("drips")
+                v.aria_hidden()
+                v.attr("preserveAspectRatio", "none")
+                v.svg_path(d)
+            }
+        }
+        v.h3 { v => v.text(i.name) }
+        v.p { v => v.text(i.blurb) }
+        if best > 0u32 { v.p { v => v.class("top"); v.text("Your best: $best") } }
+    }
+}
+
 pub fn home_draw(h: Home, mut v: web.View<HomeMsg>) {
     v.div { v =>
         v.class("home")
@@ -349,33 +399,28 @@ pub fn home_draw(h: Home, mut v: web.View<HomeMsg>) {
                 v.span { v => v.id("wordmark"); v.span { v => v.text("Blood") } }
                 v.span { v => v.class("rest"); v.text(" Web Games") }
             }
-            v.p { v => v.class("lede"); v.text("Six small physics games full of real liquid. Go on, stick a finger in the logo.") }
+            v.p { v => v.class("lede"); v.text("Forty small physics games full of real liquid. Go on, stick a finger in the logo.") }
+            v.nav { v =>
+                v.class("jump")
+                let list = all()
+                v.a("${h.base}/${info(list[h.lucky]).slug}/") { v => v.class("lucky"); v.text("Pick one for me") }
+                for g in GROUPS { v.a("#${anchor(g)}") { v => v.text(g) } }
+            }
         }
         v.main_el { v =>
             v.class("games")
-            let n: u32 = 0u32
-            for k in all() {
-                let i = info(k)
-                n += 1u32
-                let d = drip_path(n)
-                v.a("${h.base}/${i.slug}/") { v =>
-                    v.class("card")
+            let list = all()
+            for g in GROUPS {
+                v.section { v =>
+                    v.id(anchor(g))
+                    v.h2 { v => v.text(g) }
                     v.div { v =>
-                        v.class("shot")
-                        v.img("${h.base}/shots/${i.slug}.webp", "") { v =>
-                            v.width_attr("960")
-                            v.height_attr("720")
-                            v.attr("loading", if n < 4u32 { "eager" } else { "lazy" })
-                        }
-                        v.svg("0 0 400 120") { v =>
-                            v.class("drips")
-                            v.aria_hidden()
-                            v.attr("preserveAspectRatio", "none")
-                            v.svg_path(d)
+                        v.class("shelf")
+                        for n in 0..GAMES {
+                            let i = info(list[n])
+                            if i.group == g { card(mut v, h.base, i, n.to_u32() + 1u32, h.best[n]) }
                         }
                     }
-                    v.h2 { v => v.text(i.name) }
-                    v.p { v => v.text(i.blurb) }
                 }
             }
         }

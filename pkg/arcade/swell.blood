@@ -1,0 +1,141 @@
+/// Swell: hold to blow up a cell. Fill two thirds of the dish without a germ touching one mid-growth.
+namespace arcade
+
+priv const SL_CELL: u32 = 1u32
+priv const SL_GERM: u32 = 2u32
+priv const SL_TOP: f32 = 1.2
+priv const SL_BOT: f32 = 11.9
+
+pub struct Swell {
+    priv grow: f32
+    priv x: f32, priv y: f32
+    priv level: u32
+    priv lives: u32
+    priv area: f32
+    priv done: f32
+}
+
+pub fn Swell.new() -> Swell { Swell { grow: 0.0, x: 5.0, y: 5.0, level: 0u32, lives: 3u32, area: 0.0, done: 0.0 } }
+
+priv fn Swell.lay(mut s: Swell, mut c: Ctx) {
+    c.w.clear()
+    c.side_walls(0.2)
+    let _ = c.w.add(kit.Body { mu: 0.3, ..kit.Body.block(5.0, SL_BOT + 0.5, 7.0, 0.5, 0.0) })
+    let _ = c.w.add(kit.Body { mu: 0.0, bounce: 1.0, ..kit.Body.block(5.0, SL_TOP - 0.5, 7.0, 0.5, 0.0) })
+    for _ in 0u32..(2u32 + std.num.min(8u32, s.level)) {
+        let (sn, cs) = std.f32.sin_cos(c.rng.range(0.4, 2.7))
+        let v = 3.0 + 0.2 * s.level.to_f32()
+        let _ = c.w.add(kit.Body { tag: SL_GERM, gravity: 0.0, drag: 0.0, bounce: 1.0, mu: 0.0, vx: cs * v, vy: 0.0 - sn * v, ..kit.Body.circle(c.rng.range(1.0, 9.0), c.rng.range(2.0, 6.0), 0.27, 0.6) })
+    }
+    s.area = 0.0
+    s.grow = 0.0
+    s.done = 0.0
+}
+
+pub fn Swell.start(mut s: Swell, mut c: Ctx) {
+    c.open(kit.SCENE_TILES, 16.0)
+    s.level = 0u32
+    s.lives = 3u32
+    s.lay(mut c)
+}
+
+pub fn Swell.press(mut s: Swell, mut c: Ctx) {
+    if c.over || s.done > 0.0 || c.py < SL_TOP || c.py > SL_BOT { return }
+    s.x = c.px
+    s.y = c.py
+    for i in 0..c.w.bodies.len() {
+        let b: kit.Body = c.w.bodies[i]
+        if b.alive && b.tag == SL_CELL && std.f32.hypot(b.x - s.x, b.y - s.y) < b.hw + 0.12 { return }
+    }
+    s.grow = 0.12
+}
+
+pub fn Swell.release(mut s: Swell, mut c: Ctx) {
+    if s.grow <= 0.0 { return }
+    let r = s.grow
+    s.grow = 0.0
+    if r < 0.2 { return }
+    let _ = c.w.add(kit.Body { tag: SL_CELL, mu: 0.3, bounce: 0.1, aux: c.rng.below(4u32).to_f32(), a: c.rng.range(0.0, 6.0), ..kit.Body.circle(s.x, s.y, r, 1.0) })
+    s.area += 3.14159 * r * r
+    c.score += (r * r * 20.0).to_u32()
+    c.sfx.play(kit.SFX_DRIP, 0.5, 1.5 - r * 0.4)
+    if s.area > 10.0 * (SL_BOT - SL_TOP) * 0.6 {
+        s.done = 1.6
+        c.score += 50u32
+        c.ping(12u32)
+        for i in 0..c.w.bodies.len() { let b: kit.Body = c.w.bodies[i]; if b.alive && b.tag == SL_GERM { c.w.kill(i); c.splash(b.x, b.y, 0.5, 1.0) } }
+    }
+}
+
+priv fn Swell.pop(mut s: Swell, mut c: Ctx) {
+    c.splash(s.x, s.y, 0.4 + s.grow, 0.0)
+    s.grow = 0.0
+    s.lives -= 1u32
+    if s.lives == 0u32 { c.lose("Popped") }
+}
+
+pub fn Swell.step(mut s: Swell, mut c: Ctx) {
+    if s.done > 0.0 {
+        s.done -= DT
+        c.w.step(DT)
+        c.flow()
+        if s.done <= 0.0 { s.level += 1u32; s.lay(mut c) }
+        return
+    }
+    if s.grow > 0.0 {
+        s.grow += DT * 0.85
+        s.x = kit.ease(s.x, c.px, 9.0, DT)
+        s.y = kit.ease(s.y, c.py, 9.0, DT)
+        // Walls push the cell inward until it no longer fits.
+        s.x = kit.clampf(s.x, s.grow, 10.0 - s.grow)
+        s.y = kit.clampf(s.y, SL_TOP + s.grow, SL_BOT - s.grow)
+        let full = s.grow > 2.6
+        for i in 0..c.w.bodies.len() {
+            let b: kit.Body = c.w.bodies[i]
+            if !b.alive || b.tag == 0u32 { continue }
+            let d = std.f32.hypot(b.x - s.x, b.y - s.y)
+            if d > b.hw + s.grow { continue }
+            if b.tag == SL_GERM { s.pop(mut c); break }
+            full = true
+        }
+        if full && s.grow > 0.0 { s.release(mut c) }
+    }
+    c.w.step(DT)
+    let v = 3.0 + 0.2 * s.level.to_f32()
+    for i in 0..c.w.bodies.len() {
+        let b: kit.Body = c.w.bodies[i]
+        if !b.alive || b.tag != SL_GERM { continue }
+        let q = std.f32.max(0.01, b.speed())
+        c.w.bodies[i].vx = b.vx / q * v
+        c.w.bodies[i].vy = b.vy / q * v
+        if q < 0.05 { c.w.bodies[i].vy = 0.0 - v }
+    }
+    c.flow()
+}
+
+pub fn Swell.draw(s: Swell, mut c: Ctx) {
+    c.pool(12.7)
+    c.lives(s.lives, 3u32)
+    c.g.glass(5.0, (SL_TOP + SL_BOT) * 0.5, 5.12, (SL_BOT - SL_TOP) * 0.5 + 0.12, 0.0, 0.3)
+    for i in 0..c.w.bodies.len() {
+        let b: kit.Body = c.w.bodies[i]
+        if !b.alive { continue }
+        if b.tag == SL_GERM { germ(mut c.g, b.x, b.y, 0.26, b.a + c.t) }
+        if b.tag != SL_CELL { continue }
+        if b.aux < 0.5 { red_cell(mut c.g, b.x, b.y, b.hw, b.a) }
+        else if b.aux < 1.5 { white_cell(mut c.g, b.x, b.y, b.hw, b.a) }
+        else if b.aux < 2.5 { c.g.drop(b.x, b.y, b.hw, b.hw, 0.0, kit.hex(0xe88fa5u32), kit.hex(0xa33a5cu32)) }
+        else { plasma(mut c.g, b.x, b.y, b.hw) }
+    }
+    if s.grow > 0.0 {
+        let q = s.grow * (1.0 + 0.03 * std.f32.sin(c.t * 30.0))
+        c.g.cell(s.x, s.y, q, q, 0.0, kit.hex(0xf0304au32), kit.hex(0x8a0010u32))
+        c.g.ring(s.x, s.y, q + 0.08, 0.05, ink())
+    }
+    // How full the dish is, against the mark to reach.
+    let share = std.f32.min(1.0, s.area / (10.0 * (SL_BOT - SL_TOP) * 0.6))
+    c.g.fluid(c.f)
+    c.g.over_liquid()
+    c.g.line(3.0, 13.05, 7.0, 13.05, 0.11, bone().fade(0.28))
+    if share > 0.01 { c.g.line(3.0, 13.05, 3.0 + 4.0 * share, 13.05, 0.11, bone()) }
+}

@@ -1,0 +1,106 @@
+/// Leech: steer toward the pointer, drink every drop, and never cross your own tail.
+namespace arcade
+
+pub struct Leech {
+    priv x: f32, priv y: f32, priv a: f32
+    priv tx: Vec<f32>, priv ty: Vec<f32>
+    priv want: u64
+    priv step_left: f32
+    priv fx: f32, priv fy: f32
+    priv rich: bool
+    priv gulp: f32
+}
+
+pub fn Leech.new() -> Leech { Leech { x: 5.0, y: 9.0, a: -1.57, tx: [], ty: [], want: 14u64, step_left: 0.0, fx: 5.0, fy: 4.0, rich: false, gulp: 9.0 } }
+
+pub fn Leech.start(mut s: Leech, mut c: Ctx) {
+    c.open(kit.SCENE_TILES, 10.0)
+    s.x = 5.0
+    s.y = 9.5
+    s.a = -1.57
+    s.tx.clear()
+    s.ty.clear()
+    s.want = 14u64
+    s.fx = 5.0
+    s.fy = 4.0
+    s.rich = false
+    s.gulp = 9.0
+}
+
+pub fn Leech.step(mut s: Leech, mut c: Ctx) {
+    c.flow()
+    if c.over || c.t < 0.4 { return }
+    let dx = c.px - s.x
+    let dy = c.py - s.y
+    if dx * dx + dy * dy > 0.09 {
+        let d = std.f32.atan2(dy, dx) - s.a
+        while d > std.f32.PI { d -= std.f32.TAU }
+        while d < 0.0 - std.f32.PI { d += std.f32.TAU }
+        s.a += kit.clampf(d, -5.2 * DT, 5.2 * DT)
+    }
+    let v = 3.5 + std.f32.min(2.4, s.want.to_f32() * 0.012)
+    let (sn, cs) = std.f32.sin_cos(s.a)
+    s.x += cs * v * DT
+    s.y += sn * v * DT
+    s.gulp += DT * 14.0
+    s.step_left -= v * DT
+    if s.step_left <= 0.0 {
+        s.step_left += 0.15
+        s.tx.push(s.x)
+        s.ty.push(s.y)
+        while s.tx.len() > s.want { shift(mut s.tx); shift(mut s.ty) }
+    }
+    if std.f32.hypot(s.fx - s.x, s.fy - s.y) < 0.7 {
+        c.splash(s.fx, s.fy, 0.4, if s.rich { 1.0 } else { 0.0 })
+        c.score += if s.rich { 5u32 } else { 1u32 }
+        s.want += 7u64
+        s.gulp = 0.0
+        s.rich = c.rng.below(5u32) == 0u32
+        for _ in 0u32..12u32 {
+            s.fx = c.rng.range(0.9, 9.1)
+            s.fy = c.rng.range(1.6, 11.4)
+            if std.f32.hypot(s.fx - s.x, s.fy - s.y) > 3.0 { break }
+        }
+    }
+    let dead = s.x < 0.25 || s.x > 9.75 || s.y < 0.95 || s.y > 12.45
+    let n = s.tx.len()
+    if n > 9u64 { for i in 0..(n - 9u64) { if std.f32.hypot(s.tx[i] - s.x, s.ty[i] - s.y) < 0.36 { dead = true } } }
+    if dead {
+        for i in 0..n { if i % 3u64 == 0u64 { c.f.burst(mut c.rng, s.tx[i], s.ty[i], 0.2, 5u32, 0.0, -1.0, 3.0, 0.0, 2.0) } }
+        c.splash(s.x, s.y, 1.2, 0.0)
+        c.lose("Tied in a knot")
+    }
+}
+
+pub fn Leech.draw(s: Leech, mut c: Ctx) {
+    c.pool(12.7)
+    c.rails(0.7, 12.9)
+    c.g.block(5.0, 0.7, 5.18, 0.09, 0.0, 0.09, 0.0, bone(), bone_shade())
+    let r = 0.27 + 0.05 * std.f32.sin(c.t * 5.0)
+    c.g.glow(s.fx + 0.06, s.fy + 0.14, 0.5, ink().fade(0.2))
+    if s.rich { plasma(mut c.g, s.fx, s.fy, r + 0.05) } else { red_cell(mut c.g, s.fx, s.fy, r + 0.05, 0.4) }
+    let n = s.tx.len()
+    if !c.over {
+        for i in 0..n {
+            let back = (n - 1u64 - i).to_f32()
+            let taper = std.f32.min(1.0, (i.to_f32() + 2.0) / 9.0)
+            // Each meal travels down the body as a bulge.
+            let bulge = std.f32.exp(0.0 - (back - s.gulp) * (back - s.gulp) * 0.18) * 0.22
+            c.g.blob(s.tx[i], s.ty[i], (0.5 + bulge) * taper, 0.0)
+        }
+        c.g.blob(s.x, s.y, 0.62, 0.0)
+        c.g.blob(s.x, s.y, 0.5, 0.0)
+    }
+    c.g.fluid(c.f)
+    c.g.over_liquid()
+    if !c.over {
+        let (sn, cs) = std.f32.sin_cos(s.a)
+        for i in 0u32..2u32 {
+            let o: f32 = if i == 0u32 { 0.15 } else { -0.15 }
+            let ex = s.x + cs * 0.08 - sn * o
+            let ey = s.y + sn * 0.08 + cs * o
+            c.g.disc(ex, ey, 0.115, bone())
+            c.g.disc(ex + cs * 0.045, ey + sn * 0.045, 0.06, ink())
+        }
+    }
+}

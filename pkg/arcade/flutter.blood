@@ -1,0 +1,84 @@
+/// Flutter: tap to flap a drop of blood between the bones.
+namespace arcade
+
+priv const FL_X: f32 = 3.0
+
+@derive(Copy)
+priv struct Gate { x: f32, y: f32, gap: f32, done: bool }
+
+pub struct Flutter {
+    priv y: f32
+    priv v: f32
+    priv live: bool
+    priv gates: Vec<Gate>
+}
+
+pub fn Flutter.new() -> Flutter { Flutter { y: 6.0, v: 0.0, live: false, gates: [] } }
+
+pub fn Flutter.start(mut s: Flutter, mut c: Ctx) {
+    c.open(kit.SCENE_ARTERY, 15.0)
+    s.y = 6.0
+    s.v = 0.0
+    s.live = false
+    s.gates.clear()
+}
+
+pub fn Flutter.press(mut s: Flutter, mut c: Ctx) {
+    if c.over { return }
+    s.live = true
+    s.v = -6.6
+    c.sfx.play(kit.SFX_DRIP, 0.4, 1.1)
+    c.f.burst(mut c.rng, FL_X - 0.2, s.y + 0.3, 0.15, 5u32, -2.0, 3.0, 1.5, 0.0, 0.9)
+}
+
+pub fn Flutter.step(mut s: Flutter, mut c: Ctx) {
+    c.flow()
+    if c.over { return }
+    if !s.live { s.y = 6.0 + 0.25 * std.f32.sin(c.t * 3.0); return }
+    s.v += 19.0 * DT
+    s.y += s.v * DT
+    let speed = 3.3 + std.f32.min(1.9, c.score.to_f32() * 0.05)
+    let edge = std.f32.max(11.0, c.g.right() + 1.0)
+    // Filled out to the right edge from the start, so wide screens do not open on empty space.
+    while s.gates.is_empty() || s.gates[s.gates.len() - 1u64].x < edge - 4.7 {
+        let gap = std.f32.max(2.5, 3.6 - c.score.to_f32() * 0.03)
+        let x = if s.gates.is_empty() { 9.5 } else { s.gates[s.gates.len() - 1u64].x + 4.7 }
+        // Never further from the last gap than steady flapping can climb in the time there is.
+        let was = if s.gates.is_empty() { 6.0f32 } else { s.gates[s.gates.len() - 1u64].y }
+        let reach = 9.0 / speed
+        s.gates.push(Gate { x, y: kit.clampf(c.rng.range(3.2, 9.4), was - reach, was + reach), gap, done: false })
+    }
+    for i in 0..s.gates.len() {
+        s.gates[i].x -= speed * DT
+        let g: Gate = s.gates[i]
+        if !g.done && g.x < FL_X - 0.6 { s.gates[i].done = true; c.score += 1u32; c.ping(c.score % 12u32) }
+        if std.f32.abs(g.x - FL_X) < 0.78 && std.f32.abs(s.y - g.y) > g.gap * 0.5 - 0.3 { s.v = 99.0 }
+    }
+    if s.gates[0].x < c.g.left() - 2.0 { shift(mut s.gates) }
+    if s.v > 50.0 || s.y > 12.5 || s.y < -1.0 {
+        c.splash(FL_X, s.y, 1.4, 0.0)
+        c.lose("Popped on a bone")
+    }
+}
+
+pub fn Flutter.draw(s: Flutter, mut c: Ctx) {
+    c.pool(12.7)
+    c.ceiling(0.55)
+    let top = c.g.top() - 1.0
+    for i in 0..s.gates.len() {
+        let g: Gate = s.gates[i]
+        bone_bar(mut c.g, g.x, top, g.x, g.y - g.gap * 0.5 - 0.35, 0.42)
+        bone_bar(mut c.g, g.x, g.y + g.gap * 0.5 + 0.35, g.x, 14.0, 0.42)
+    }
+    if !c.over {
+        c.g.blob(FL_X, s.y, 0.75, 0.0)
+        c.g.blob(FL_X, s.y, 0.6, 0.0)
+        for i in 1u32..5u32 {
+            let k = i.to_f32()
+            c.g.blob(FL_X - k * 0.22, s.y - s.v * k * 0.022, 0.62 - k * 0.1, 0.0)
+        }
+    }
+    c.g.fluid(c.f)
+    c.g.over_liquid()
+    if !c.over { eyes(mut c.g, FL_X + 0.1, s.y - 0.08, 0.12, 0.7, kit.clampf(s.v * 0.1, -1.0, 1.0)) }
+}

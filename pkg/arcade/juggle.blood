@@ -1,0 +1,89 @@
+/// Heads Up: tap under each heart to keep it in the air. More join in as you go.
+namespace arcade
+
+pub struct Juggle {
+    priv next: u32
+    priv hit: f32
+    priv hx: f32, priv hy: f32
+}
+
+pub fn Juggle.new() -> Juggle { Juggle { next: 8u32, hit: 0.0, hx: 5.0, hy: 5.0 } }
+
+priv fn jg_add(mut c: Ctx, x: f32) {
+    let _ = c.w.add(kit.Body { tag: 1u32, bounce: 0.75, drag: 0.12, gravity: 0.62, vx: c.rng.range(-1.0, 1.0), vy: -2.0, ..kit.Body.circle(x, 2.4, 0.62, 1.0) })
+}
+
+pub fn Juggle.start(mut s: Juggle, mut c: Ctx) {
+    c.open(kit.SCENE_TILES, 15.0)
+    c.side_walls(0.8)
+    let _ = c.w.add(kit.Body { bounce: 0.5, ..kit.Body.block(5.0, 0.4, 7.0, 0.3, 0.0) })
+    jg_add(mut c, 5.0)
+    s.next = 8u32
+}
+
+pub fn Juggle.press(mut s: Juggle, mut c: Ctx) {
+    if c.over { return }
+    let best: i64 = -1i64
+    let near: f32 = 1.6
+    for i in 3u64..c.w.bodies.len() {
+        let b: kit.Body = c.w.bodies[i]
+        if !b.alive { continue }
+        let d = std.f32.hypot(b.x - c.px, b.y - c.py)
+        if d < near { near = d; best = i.to_i64() }
+    }
+    s.hit = 1.0
+    s.hx = c.px
+    s.hy = c.py
+    if best < 0i64 { return }
+    let i = best.to_u64()
+    let b: kit.Body = c.w.bodies[i]
+    c.w.bodies[i].vy = -9.4
+    c.w.bodies[i].vx = kit.clampf((b.x - c.px) * 5.5 + b.vx * 0.25, -5.5, 5.5)
+    c.w.bodies[i].w = (b.x - c.px) * 4.0
+    c.w.bodies[i].aux = 1.0
+    c.score += 1u32
+    c.f.burst(mut c.rng, c.px, c.py, 0.2, 10u32, 0.0, 2.0, 3.5, 0.0, 1.0)
+    c.sfx.play(kit.SFX_THUD, 0.7, 1.3)
+    if c.score >= s.next {
+        s.next = s.next * 2u32 + 8u32
+        jg_add(mut c, if b.x > 5.0 { 2.5 } else { 7.5 })
+        c.ping(9u32)
+    }
+}
+
+pub fn Juggle.step(mut s: Juggle, mut c: Ctx) {
+    s.hit = kit.ease(s.hit, 0.0, 9.0, DT)
+    c.w.step(DT)
+    c.flow()
+    for i in 3u64..c.w.bodies.len() {
+        let b: kit.Body = c.w.bodies[i]
+        if !b.alive { continue }
+        c.w.bodies[i].aux = kit.ease(b.aux, 0.0, 6.0, DT)
+        c.w.bodies[i].a = kit.ease(b.a, 0.0, 2.0, DT)
+        if b.y > 12.3 {
+            c.w.kill(i)
+            c.splash(b.x, 12.2, 1.5, 0.0)
+            c.wave.kick(b.x, -13.0)
+            c.lose("Heartbreak")
+        }
+    }
+}
+
+pub fn Juggle.draw(s: Juggle, mut c: Ctx) {
+    c.pool(12.4)
+    c.rails(0.7, 12.9)
+    c.g.block(5.0, 0.7, 5.18, 0.09, 0.0, 0.09, 0.0, bone(), bone_shade())
+    for i in 3u64..c.w.bodies.len() {
+        let b: kit.Body = c.w.bodies[i]
+        if !b.alive { continue }
+        heart(mut c.g, b.x, b.y, 0.6 * (1.0 + 0.16 * b.aux), b.a)
+        // Off the top it still casts a hint of where it is.
+    }
+    c.g.fluid(c.f)
+    c.g.over_liquid()
+    for i in 3u64..c.w.bodies.len() {
+        let b: kit.Body = c.w.bodies[i]
+        if b.alive { eyes(mut c.g, b.x, b.y - 0.08, 0.14, kit.clampf(b.vx * 0.2, -1.0, 1.0), kit.clampf(b.vy * 0.12, -1.0, 1.0)) }
+    }
+    if s.hit > 0.04 { c.g.ring(s.hx, s.hy, 0.35 + (1.0 - s.hit) * 0.8, 0.1 * s.hit, blood()) }
+}
