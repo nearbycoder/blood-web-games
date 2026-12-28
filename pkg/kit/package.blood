@@ -1,0 +1,8 @@
+/// Tiny game kit: rigid bodies, particle fluid, wave surface, WebGL2 liquid renderer, sound.
+Package {
+    name: "kit"
+    src: "."
+    deps: [Dep { name: "web", caps: [] }]
+    caps: []
+    test_caps: []
+}

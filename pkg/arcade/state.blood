@@ -1,0 +1,399 @@
+/// The island behind every game page: input, clock, score, sound, and the card at the end.
+namespace arcade
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Clot, Transfusion, Goblet, Splatter, Burst, Artery }
+
+/// Everything the site says about a game.
+pub struct Info {
+    pub kind: Kind
+    pub slug: str
+    pub name: str
+    pub blurb: str
+    pub hint: str
+    pub unit: str
+}
+
+pub fn info(k: Kind) -> Info {
+    match k {
+        .Clot => Info { kind: k, slug: "clot", name: "Clot", unit: "",
+            blurb: "Drop cells into a jar. Matching cells fuse into bigger ones.",
+            hint: "Move to aim. Tap or let go to drop." },
+        .Transfusion => Info { kind: k, slug: "transfusion", name: "Transfusion", unit: "",
+            blurb: "Draw channels that carry blood from the bag to the vial.",
+            hint: "Draw a line. The bag opens when you let go." },
+        .Goblet => Info { kind: k, slug: "goblet", name: "Goblet", unit: "ml",
+            blurb: "The ceiling is dripping. Catch it, and try not to slosh.",
+            hint: "Move the cup under the drips." },
+        .Splatter => Info { kind: k, slug: "splatter", name: "Splatter", unit: "",
+            blurb: "Fling clots at a tower of bones and break every vial.",
+            hint: "Pull back anywhere, then let go." },
+        .Burst => Info { kind: k, slug: "burst", name: "Burst", unit: "",
+            blurb: "Bounce a white cell around and pop all the red blisters.",
+            hint: "Aim, then tap or let go to fire." },
+        .Artery => Info { kind: k, slug: "artery", name: "Artery", unit: "",
+            blurb: "Swing from valve to valve above a rising bloodstream.",
+            hint: "Hold to grab a valve. Let go to fly." },
+    }
+}
+
+pub fn all() -> [Kind; 6] { [Kind.Clot, Kind.Transfusion, Kind.Goblet, Kind.Splatter, Kind.Burst, Kind.Artery] }
+
+pub fn kind_of(slug: str) -> Option<Kind> {
+    for k in all() { if info(k).slug == slug { return .Some(k) } }
+    .None
+}
+
+@derive(Copy, Eq, Show)
+pub enum Msg { Down, Move, Up, Cancel, KeyDown, KeyUp, Again, Mute }
+
+@derive(Copy, Eq)
+struct Hud { score: u32, best: u32, over: bool, muted: bool, played: bool }
+
+pub struct State {
+    pub kind: Kind
+    pub c: Ctx
+    pub clot: Clot
+    pub pour: Pour
+    pub goblet: Goblet
+    pub splatter: Splatter
+    pub burst: Burst
+    pub artery: Artery
+    priv acc: f32
+    priv played: bool
+    priv ready: bool
+    priv begun: bool
+    /// Arrow keys held: left, right, up, down.
+    priv keys: [bool; 4]
+    priv by_key: bool
+    priv shown: Hud
+    priv over_for: f32
+}
+
+priv const R_FRAME: u32 = 1u32
+priv const R_SIZE: u32 = 2u32
+priv const R_BEST: u32 = 3u32
+priv const R_MUTE: u32 = 4u32
+
+pub fn State.new(kind: Kind, seed: u32) -> State {
+    State {
+        kind, c: Ctx.new(seed), clot: Clot.new(), pour: Pour.new(), goblet: Goblet.new(),
+        splatter: Splatter.new(), burst: Burst.new(), artery: Artery.new(),
+        acc: 0.0, played: false, ready: false, begun: false, keys: [false; 4], by_key: false,
+        shown: Hud { score: 0u32, best: 0u32, over: false, muted: false, played: false }, over_for: 0.0,
+    }
+}
+
+pub fn State.start(mut s: State) {
+    match s.kind {
+        .Clot => s.clot.start(mut s.c),
+        .Transfusion => s.pour.start(mut s.c),
+        .Goblet => s.goblet.start(mut s.c),
+        .Splatter => s.splatter.start(mut s.c),
+        .Burst => s.burst.start(mut s.c),
+        .Artery => s.artery.start(mut s.c),
+    }
+    s.over_for = 0.0
+}
+
+pub fn State.press(mut s: State) {
+    s.c.down = true
+    match s.kind {
+        .Transfusion => s.pour.press(s.c),
+        .Splatter => s.splatter.press(s.c),
+        .Artery => s.artery.press(mut s.c),
+        .Clot | .Goblet | .Burst => {},
+    }
+}
+
+pub fn State.release(mut s: State) {
+    if !s.c.down { return }
+    s.c.down = false
+    if s.c.over { return }
+    match s.kind {
+        .Clot => s.clot.release(mut s.c),
+        .Transfusion => s.pour.release(s.c),
+        .Splatter => s.splatter.release(mut s.c),
+        .Burst => s.burst.release(mut s.c),
+        .Artery => s.artery.release(mut s.c),
+        .Goblet => {},
+    }
+}
+
+/// One fixed physics step.
+pub fn State.step(mut s: State) {
+    s.c.t += DT
+    match s.kind {
+        .Clot => s.clot.step(mut s.c),
+        .Transfusion => s.pour.step(mut s.c),
+        .Goblet => s.goblet.step(mut s.c),
+        .Splatter => s.splatter.step(mut s.c),
+        .Burst => s.burst.step(mut s.c),
+        .Artery => s.artery.step(mut s.c),
+    }
+}
+
+/// World size each game is laid out in.
+pub fn State.fit(mut s: State) {
+    let top: f32 = 72.0
+    match s.kind {
+        .Splatter => {
+            // Skip the empty sky so the tower is drawn larger.
+            s.c.g.fit(10.0, 10.0, top)
+            s.c.g.oy -= 2.4 * s.c.g.scale
+        }
+        .Artery => { s.c.g.fit(9.0, 10.8, 40.0); s.artery.camera(mut s.c.g) }
+        .Goblet => s.c.g.fit(10.0, 12.9, 40.0),
+        .Clot | .Transfusion | .Burst => s.c.g.fit(10.2, 13.7, top),
+    }
+}
+
+priv fn State.paint(mut s: State, mut cmds: web.Cmds<Msg>) {
+    s.fit()
+    s.c.g.time = s.c.t
+    s.c.g.begin()
+    match s.kind {
+        .Clot => s.clot.draw(mut s.c),
+        .Transfusion => s.pour.draw(mut s.c),
+        .Goblet => s.goblet.draw(mut s.c),
+        .Splatter => s.splatter.draw(mut s.c),
+        .Burst => s.burst.draw(mut s.c),
+        .Artery => s.artery.draw(mut s.c),
+    }
+    if s.by_key && !s.c.over && !(s.kind is .Artery) {
+        s.c.g.over_liquid()
+        s.c.g.ring(s.c.px, s.c.py, 0.26, 0.06, ink())
+        s.c.g.disc(s.c.px, s.c.py, 0.05, ink())
+    }
+    s.c.g.finish<Msg>(s.c.wave, "#gl", mut cmds)
+}
+
+priv fn State.steer(mut s: State, dt: f32) {
+    let v = 7.5 * dt
+    if s.keys[0] { s.c.px -= v }
+    if s.keys[1] { s.c.px += v }
+    if s.keys[2] { s.c.py -= v }
+    if s.keys[3] { s.c.py += v }
+    if s.keys[0] || s.keys[1] || s.keys[2] || s.keys[3] {
+        s.c.px = kit.clampf(s.c.px, 0.2, 9.8)
+        s.c.py = kit.clampf(s.c.py, 0.2, 12.6)
+    }
+}
+
+priv fn State.hud(s: State) -> Hud {
+    Hud { score: s.c.score, best: s.c.best, over: s.c.over && s.over_for > 0.7, muted: s.c.sfx.muted, played: s.played }
+}
+
+pub fn init(mut s: State, mut cmds: web.Cmds<Msg>) {
+    cmds.observe_resize(R_SIZE, "#stage")
+    cmds.storage_get(R_BEST, "blood-web-games.${info(s.kind).slug}")
+    cmds.storage_get(R_MUTE, "blood-web-games.muted")
+    cmds.focus_sel("#stage")
+    cmds.raf(R_FRAME)
+}
+
+priv fn State.frame(mut s: State, f: web.FrameEvent, mut cmds: web.Cmds<Msg>) -> bool {
+    cmds.raf(R_FRAME)
+    if !s.ready { return false }
+    if !s.begun {
+        // The page clock seeds each visit, and the canvas size is known by now.
+        s.begun = true
+        s.c.rng = kit.Rng.new((f.now_ms * 1000.0).to_u32() | 1u32)
+        s.start()
+    }
+    s.c.g.dpr = kit.clampf(f.dpr.to_f32(), 1.0, 2.0)
+    let dt = kit.clampf(f.dt_ms.to_f32() / 1000.0, 0.0, 0.05)
+    s.steer(dt)
+    s.acc += dt
+    let n: u32 = 0u32
+    while s.acc >= DT && n < 6u32 {
+        s.step()
+        s.acc -= DT
+        n += 1u32
+    }
+    if n == 6u32 { s.acc = 0.0 }
+    // A shallow pool makes shallow waves, or the troughs would show the bottom of the screen.
+    s.c.wave.step(dt, kit.clampf((s.c.g.bottom() - s.c.wave.level) * 0.5, 0.12, 0.8))
+    s.over_for = if s.c.over { s.over_for + dt } else { 0.0 }
+    if s.c.score > s.c.best {
+        s.c.best = s.c.score
+        if s.c.over { cmds.storage_set("blood-web-games.${info(s.kind).slug}", "${s.c.best}") }
+    }
+    if s.c.over && !s.shown.over && s.over_for > 0.7 { cmds.storage_set("blood-web-games.${info(s.kind).slug}", "${s.c.best}") }
+    s.paint(mut cmds)
+    s.c.sfx.flush<Msg>(dt, mut cmds)
+    let h = s.hud()
+    if h == s.shown { return false }
+    if h.over && !s.shown.over { cmds.focus_sel("#again") }
+    s.shown = h
+    true
+}
+
+pub fn notify(mut s: State, kind: u32, req: u32, payload: str, mut cmds: web.Cmds<Msg>) -> bool {
+    match web.HostEvent.decode(kind, req, payload) {
+        .Frame(_, f) => s.frame(f, mut cmds),
+        .Resize(_, r) => {
+            s.c.g.css_w = r.width.to_f32()
+            s.c.g.css_h = r.height.to_f32()
+            s.ready = r.width > 2.0 && r.height > 2.0
+            s.fit()
+            false
+        }
+        .Storage(R_BEST, v) => {
+            s.c.best = std.num.max(s.c.best, (std.num.parse_u64(v.trim()) ?? 0u64).to_u32())
+            false
+        }
+        .Storage(_, v) => { s.c.sfx.muted = v == "1"; false }
+        .GpuContextLost(_, lost) => { if lost { s.c.g.lost() }; false }
+        _ => false,
+    }
+}
+
+priv fn State.point(mut s: State, ev: web.Event) -> web.PointerEvent {
+    let p = web.PointerEvent.parse(ev.value)
+    s.by_key = false
+    s.c.px = s.c.g.world_x(p.x.to_f32())
+    s.c.py = s.c.g.world_y(p.y.to_f32())
+    p
+}
+
+priv fn arrow(key: str) -> Option<u64> {
+    if key == "ArrowLeft" || key == "a" { return .Some(0u64) }
+    if key == "ArrowRight" || key == "d" { return .Some(1u64) }
+    if key == "ArrowUp" || key == "w" { return .Some(2u64) }
+    if key == "ArrowDown" || key == "s" { return .Some(3u64) }
+    .None
+}
+
+pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -> bool {
+    match msg {
+        .Down => {
+            let p = s.point(ev)
+            s.c.sfx.unlock()
+            cmds.pointer_capture_sel("#stage", p.pointer_id, true)
+            s.played = true
+            s.press()
+            false
+        }
+        .Move => { let _ = s.point(ev); false }
+        .Up => {
+            let _ = s.point(ev)
+            s.c.sfx.unlock()
+            s.release()
+            false
+        }
+        .Cancel => { s.c.down = false; if s.kind is .Artery { s.artery.release(mut s.c) }; false }
+        .KeyDown => {
+            let k = web.KeyEvent.parse(ev.value)
+            if k.mods & (web.MOD_CTRL | web.MOD_META | web.MOD_ALT) != 0u32 { return false }
+            if arrow(k.key) is .Some(i) {
+                cmds.prevent_default()
+                s.keys[i] = true
+                s.by_key = true
+            } else if k.key == " " || k.key == "Enter" {
+                cmds.prevent_default()
+                if k.repeat { return false }
+                s.c.sfx.unlock()
+                s.by_key = true
+                s.played = true
+                s.press()
+            } else if k.key == "r" { s.start() }
+            false
+        }
+        .KeyUp => {
+            let k = web.KeyEvent.parse(ev.value)
+            if arrow(k.key) is .Some(i) { s.keys[i] = false }
+            else if k.key == " " || k.key == "Enter" { s.release() }
+            false
+        }
+        .Again => {
+            s.start()
+            cmds.focus_sel("#stage")
+            true
+        }
+        .Mute => {
+            s.c.sfx.muted = !s.c.sfx.muted
+            s.shown = s.hud()
+            cmds.storage_set("blood-web-games.muted", if s.c.sfx.muted { "1" } else { "0" })
+            cmds.focus_sel("#stage")
+            true
+        }
+    }
+}
+
+priv fn icon(mut v: web.View<Msg>, d: str) {
+    v.svg("0 0 24 24") { v =>
+        v.aria_hidden()
+        v.svg_path(d)
+    }
+}
+
+pub fn draw(s: State, mut v: web.View<Msg>) {
+    let i = info(s.kind)
+    let h = s.shown
+    v.div { v =>
+        v.class("game")
+        v.div { v =>
+            v.id("stage")
+            v.class("stage")
+            v.tabindex("0")
+            v.role("application")
+            v.aria_label("${i.name}. ${i.hint} Arrow keys aim, space acts.")
+            v.on_pointer_down(.Down)
+            v.on_pointer_move(.Move)
+            v.on_pointer_up(.Up)
+            v.on_pointer_cancel(.Cancel)
+            v.on_keydown(.KeyDown)
+            v.on_keyup(.KeyUp)
+            v.canvas { v => v.id("gl"); v.aria_hidden() }
+        }
+        v.div { v =>
+            v.class("hud")
+            v.p { v =>
+                v.class("score")
+                v.text("${h.score}")
+                if !i.unit.is_empty() { v.small { v => v.text(i.unit) } }
+            }
+            v.p { v => v.class("best"); v.text("Best ${h.best}") }
+        }
+        v.div { v =>
+            v.class("tools")
+            v.button { v =>
+                v.type_attr("button")
+                v.class("tool")
+                v.aria_label("Restart")
+                v.title_attr("Restart")
+                v.on_click(.Again)
+                icon(mut v, "M12 5V1L6 6l6 5V7a5 5 0 1 1-5 5H5a7 7 0 1 0 7-7z")
+            }
+            v.button { v =>
+                v.type_attr("button")
+                v.class("tool")
+                v.aria_label("Sound")
+                v.title_attr(if h.muted { "Sound is off" } else { "Sound is on" })
+                v.attr("aria-pressed", if h.muted { "false" } else { "true" })
+                v.on_click(.Mute)
+                icon(mut v, if h.muted { "M4 9v6h4l5 5V4L8 9H4zM21 10.1l-1.4-1.4-1.9 1.9-1.9-1.9-1.4 1.4 1.9 1.9-1.9 1.9 1.4 1.4 1.9-1.9 1.9 1.9 1.4-1.4-1.9-1.9z" } else { "M4 9v6h4l5 5V4L8 9H4zm11.5-1.8v9.6a5.5 5.5 0 0 0 0-9.6zm0-4v2.1a7 7 0 0 1 0 13.4v2.1a9 9 0 0 0 0-17.6z" })
+            }
+        }
+        if !h.played { v.p { v => v.key("hint"); v.class("hint"); v.text(i.hint) } }
+        if h.over {
+            v.div { v =>
+                v.key("over")
+                v.class("over")
+                v.role("status")
+                v.h2 { v => v.text(s.c.title) }
+                v.p { v =>
+                    v.text(if h.score >= h.best && h.score > 0u32 { "${h.score}, your best yet" } else { "${h.score}, best ${h.best}" })
+                }
+                v.button { v =>
+                    v.id("again")
+                    v.type_attr("button")
+                    v.class("again")
+                    v.on_click(.Again)
+                    v.text("Play again")
+                }
+            }
+        }
+    }
+}

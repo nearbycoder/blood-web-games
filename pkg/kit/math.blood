@@ -1,0 +1,60 @@
+/// Small math helpers and a deterministic random generator.
+namespace kit
+
+/// xorshift32. Same seed, same game.
+@derive(Copy)
+pub struct Rng { priv s: u32 }
+
+pub fn Rng.new(seed: u32) -> Rng { Rng { s: if seed == 0u32 { 0x9e37_79b9u32 } else { seed } } }
+
+@overflow(wrap)
+pub fn Rng.next(mut r: Rng) -> u32 {
+    let x = r.s
+    x = x ^ (x << 13u32)
+    x = x ^ (x >> 17u32)
+    x = x ^ (x << 5u32)
+    r.s = x
+    x
+}
+
+/// Uniform in `[0, 1)`.
+pub fn Rng.unit(mut r: Rng) -> f32 { (r.next() >> 8u32).to_f32() / 16777216.0 }
+
+pub fn Rng.range(mut r: Rng, lo: f32, hi: f32) -> f32 { lo + (hi - lo) * r.unit() }
+
+/// Uniform in `0..n`.
+pub fn Rng.below(mut r: Rng, n: u32) -> u32 { if n == 0u32 { 0u32 } else { r.next() % n } }
+
+pub fn clampf(x: f32, lo: f32, hi: f32) -> f32 { std.f32.min(std.f32.max(x, lo), hi) }
+
+pub fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+/// Frame-rate independent ease of `v` toward `goal`; `rate` is per second.
+pub fn ease(v: f32, goal: f32, rate: f32, dt: f32) -> f32 { v + (goal - v) * (1.0 - std.f32.exp(0.0 - rate * dt)) }
+
+@derive(Copy)
+pub struct Rgba { pub r: f32, pub g: f32, pub b: f32, pub a: f32 }
+
+/// Colour from `0xRRGGBB`.
+pub fn hex(c: u32) -> Rgba {
+    Rgba {
+        r: ((c >> 16u32) & 255u32).to_f32() / 255.0,
+        g: ((c >> 8u32) & 255u32).to_f32() / 255.0,
+        b: (c & 255u32).to_f32() / 255.0,
+        a: 1.0,
+    }
+}
+
+pub fn Rgba.fade(c: Rgba, a: f32) -> Rgba { Rgba { a: c.a * a, ..c } }
+
+// The palette is what blood is made of.
+pub const BLOOD: u32 = 0xb80518u32
+pub const BLOOD_DEEP: u32 = 0x5a0210u32
+pub const INK: u32 = 0x240206u32
+pub const PORCELAIN: u32 = 0xe9eceau32
+pub const BONE: u32 = 0xf6f1e4u32
+pub const BONE_SHADE: u32 = 0xcdbfa6u32
+pub const PLASMA: u32 = 0xe9b23cu32
+pub const VEIN: u32 = 0x2c4687u32
+pub const STEEL: u32 = 0x8b979cu32
+pub const CLEAR: u32 = 0x000000u32

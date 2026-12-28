@@ -1,0 +1,94 @@
+name: pages
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      BLOOD_VERSION: "0.0.25"
+      BLOOD_SHA256: "0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84"
+      BLOOD_TOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+
+      - name: Install Blood
+        run: |
+          set -euo pipefail
+          name="blood-$BLOOD_VERSION-linux-x86_64.tar.gz"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$name" "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/$name"
+          echo "$BLOOD_SHA256  $RUNNER_TEMP/$name" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/blood"
+          tar -xzf "$RUNNER_TEMP/$name" -C "$RUNNER_TEMP/blood"
+          bin="$(find "$RUNNER_TEMP/blood" -type f -name blood -perm -u+x | head -n 1)"
+          test -n "$bin"
+          dirname "$bin" >> "$GITHUB_PATH"
+
+      - name: Install clang and lld
+        run: |
+          set -euo pipefail
+          if ! command -v clang || ! command -v wasm-ld; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --no-install-recommends clang lld
+          fi
+
+      - name: Check and test
+        run: |
+          blood check --all-errors
+          blood test pkg/kit
+
+      - name: Configure Pages
+        id: pages
+        if: github.event_name != 'pull_request'
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+
+      - name: Build
+        env:
+          BASE: ${{ steps.pages.outputs.base_path }}
+          ORIGIN: ${{ steps.pages.outputs.origin }}
+        run: scripts/build.sh "$BASE" "$ORIGIN"
+
+      - name: Play every game in Chrome
+        working-directory: tools
+        env:
+          BASE: ${{ steps.pages.outputs.base_path }}
+          JOBS: "2"
+        run: |
+          npm ci --ignore-scripts
+          node smoke.mjs "$BASE"
+
+      - name: Upload the site
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: dist
+
+  deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

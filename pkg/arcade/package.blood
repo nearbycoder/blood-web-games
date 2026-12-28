@@ -1,0 +1,8 @@
+/// The games and the home page island. Pure: no exports, so the native site build can draw them too.
+Package {
+    name: "arcade"
+    src: "."
+    deps: [Dep { name: "web", caps: [] }, Dep { name: "kit", caps: [] }]
+    caps: []
+    test_caps: []
+}

@@ -1,0 +1,244 @@
+/// One frame: backdrop, back shapes, liquid, front shapes. Encoded as a single `BWGL` command buffer.
+///
+/// Liquid is drawn in two passes. Every particle adds a soft bump to an offscreen field, then the
+/// field is cut at a threshold and lit, so nearby drops melt into one glossy surface.
+namespace kit
+
+priv const P_SHAPE: u32 = 1u32
+priv const P_FIELD: u32 = 2u32
+priv const P_LIQUID: u32 = 3u32
+priv const P_BACK: u32 = 4u32
+priv const B_SHAPE: u32 = 1u32
+priv const B_DOTS: u32 = 2u32
+priv const T_FIELD: u32 = 1u32
+priv const F_FIELD: u32 = 1u32
+priv const MAX_SHAPES: u64 = 1400u64
+priv const MAX_DOTS: u64 = 2400u64
+
+/// Sends no backdrop, leaving the canvas see-through.
+pub const SCENE_NONE: u32 = 9u32
+pub const SCENE_TILES: u32 = 0u32
+pub const SCENE_ARTERY: u32 = 1u32
+pub const SCENE_STEEL: u32 = 2u32
+
+pub struct Gfx {
+    priv back: std.bytes.Bytes
+    priv front: std.bytes.Bytes
+    priv dots: std.bytes.Bytes
+    priv ready: bool
+    priv tw: u32, priv th: u32
+    priv in_front: bool
+    pub css_w: f32, pub css_h: f32, pub dpr: f32
+    /// World to CSS pixels: `px = world * scale + offset`.
+    pub scale: f32, pub ox: f32, pub oy: f32
+    pub scene: u32
+    pub time: f32
+    pub shadow: f32
+}
+
+pub fn Gfx.new(scene: u32) -> Gfx {
+    Gfx {
+        back: std.bytes.Bytes.new(), front: std.bytes.Bytes.new(), dots: std.bytes.Bytes.new(),
+        ready: false, tw: 0u32, th: 0u32, in_front: false,
+        css_w: 0.0, css_h: 0.0, dpr: 1.0, scale: 1.0, ox: 0.0, oy: 0.0,
+        scene, time: 0.0, shadow: 0.2,
+    }
+}
+
+/// The browser dropped the WebGL context: everything must be created again.
+pub fn Gfx.lost(mut g: Gfx) { g.ready = false; g.tw = 0u32; g.th = 0u32 }
+
+/// Fits a `w` by `h` world into the canvas below `top` CSS pixels, centred.
+pub fn Gfx.fit(mut g: Gfx, w: f32, h: f32, top: f32) {
+    let room = std.f32.max(80.0, g.css_h - top)
+    g.scale = std.f32.max(1.0, std.f32.min(g.css_w / w, room / h))
+    g.ox = (g.css_w - w * g.scale) * 0.5
+    g.oy = top + (room - h * g.scale) * 0.5
+}
+
+pub fn Gfx.world_x(g: Gfx, px: f32) -> f32 { (px - g.ox) / g.scale }
+pub fn Gfx.world_y(g: Gfx, py: f32) -> f32 { (py - g.oy) / g.scale }
+pub fn Gfx.left(g: Gfx) -> f32 { g.world_x(0.0) }
+pub fn Gfx.right(g: Gfx) -> f32 { g.world_x(g.css_w) }
+pub fn Gfx.top(g: Gfx) -> f32 { g.world_y(0.0) }
+pub fn Gfx.bottom(g: Gfx) -> f32 { g.world_y(g.css_h) }
+
+pub fn Gfx.begin(mut g: Gfx) {
+    g.back.clear()
+    g.front.clear()
+    g.dots.clear()
+    g.in_front = false
+}
+
+/// Shapes after this call are drawn over the liquid.
+pub fn Gfx.over_liquid(mut g: Gfx) { g.in_front = true }
+
+priv fn f4(mut b: std.bytes.Bytes, x: f32, y: f32, z: f32, w: f32) {
+    b.push_u32_le(std.f32.to_bits(x))
+    b.push_u32_le(std.f32.to_bits(y))
+    b.push_u32_le(std.f32.to_bits(z))
+    b.push_u32_le(std.f32.to_bits(w))
+}
+
+priv fn Gfx.shape(mut g: Gfx, x: f32, y: f32, hw: f32, hh: f32, a: f32, r: f32, kind: f32, prm: f32, fill: Rgba, ink: Rgba) {
+    if g.in_front {
+        if g.front.len() >= MAX_SHAPES * 32u64 { return }
+        f4(mut g.front, x, y, hw, hh); f4(mut g.front, a, r, kind, prm)
+        f4(mut g.front, fill.r, fill.g, fill.b, fill.a); f4(mut g.front, ink.r, ink.g, ink.b, ink.a)
+    } else {
+        if g.back.len() >= MAX_SHAPES * 32u64 { return }
+        f4(mut g.back, x, y, hw, hh); f4(mut g.back, a, r, kind, prm)
+        f4(mut g.back, fill.r, fill.g, fill.b, fill.a); f4(mut g.back, ink.r, ink.g, ink.b, ink.a)
+    }
+}
+
+/// Rounded box. `ink` shades the side away from the light by its alpha; `line` outlines it.
+pub fn Gfx.block(mut g: Gfx, x: f32, y: f32, hw: f32, hh: f32, a: f32, r: f32, line: f32, fill: Rgba, ink: Rgba) {
+    g.shape(x, y, hw, hh, a, std.f32.min(r, std.f32.min(hw, hh)), 0.0, line, fill, ink)
+}
+
+pub fn Gfx.disc(mut g: Gfx, x: f32, y: f32, r: f32, fill: Rgba) { g.shape(x, y, r, r, 0.0, r, 0.0, 0.0, fill, hex(CLEAR).fade(0.0)) }
+
+pub fn Gfx.ring(mut g: Gfx, x: f32, y: f32, r: f32, width: f32, fill: Rgba) { g.shape(x, y, r, r, 0.0, r, 1.0, width, fill, fill) }
+
+pub fn Gfx.glow(mut g: Gfx, x: f32, y: f32, r: f32, fill: Rgba) { g.shape(x, y, r, r, 0.0, r, 2.0, 0.0, fill, fill) }
+
+/// Biconcave red cell.
+pub fn Gfx.cell(mut g: Gfx, x: f32, y: f32, rx: f32, ry: f32, a: f32, fill: Rgba, ink: Rgba) { g.shape(x, y, rx, ry, a, rx, 3.0, 0.0, fill, ink) }
+
+/// Glossy round drop.
+pub fn Gfx.drop(mut g: Gfx, x: f32, y: f32, rx: f32, ry: f32, a: f32, fill: Rgba, ink: Rgba) { g.shape(x, y, rx, ry, a, rx, 5.0, 0.0, fill, ink) }
+
+/// Clear glass with a rim and a highlight.
+pub fn Gfx.glass(mut g: Gfx, x: f32, y: f32, hw: f32, hh: f32, a: f32, r: f32) {
+    g.shape(x, y, hw, hh, a, std.f32.min(r, std.f32.min(hw, hh)), 4.0, 0.06, Rgba { r: 0.95, g: 0.98, b: 1.0, a: 0.28 }, Rgba { r: 0.42, g: 0.50, b: 0.54, a: 0.9 })
+}
+
+pub fn Gfx.line(mut g: Gfx, ax: f32, ay: f32, bx: f32, by: f32, r: f32, fill: Rgba) {
+    let dx = bx - ax
+    let dy = by - ay
+    let l = std.f32.sqrt(dx * dx + dy * dy)
+    g.shape((ax + bx) * 0.5, (ay + by) * 0.5, l * 0.5 + r, r, std.f32.atan2(dy, dx), r, 0.0, 0.0, fill, hex(CLEAR).fade(0.0))
+}
+
+/// One blob of liquid. Its visible edge sits near 0.55 of `r` when alone.
+pub fn Gfx.blob(mut g: Gfx, x: f32, y: f32, r: f32, kind: f32) {
+    if g.dots.len() >= MAX_DOTS * 16u64 { return }
+    f4(mut g.dots, x, y, r, kind)
+}
+
+pub fn Gfx.fluid(mut g: Gfx, f: Fluid) {
+    let r = f.h * 0.82
+    for i in 0..f.x.len() {
+        // Fade out by shrinking as a particle runs out of time.
+        let k = if f.life[i] >= 0.0 && f.life[i] < 0.5 { f.life[i] * 2.0 } else { 1.0 }
+        g.blob(f.x[i], f.y[i], r * k, f.kind[i])
+    }
+}
+
+priv fn zeros(n: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(n)
+    for _ in 0..(n / 8u64) { b.push_u32_le(0u32); b.push_u32_le(0u32) }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn Gfx.setup(mut g: Gfx, mut b: web.GpuBuf) {
+    b.create_program(P_SHAPE, SHAPE_VS, SHAPE_FS)
+    b.create_program(P_FIELD, FIELD_VS, FIELD_FS)
+    b.create_frag_program(P_LIQUID, LIQUID_FS)
+    b.create_frag_program(P_BACK, BACK_FS)
+    let s = zeros(MAX_SHAPES * 64u64)
+    b.create_buffer(B_SHAPE, s.view_of(), true)
+    let d = zeros(MAX_DOTS * 16u64)
+    b.create_buffer(B_DOTS, d.view_of(), true)
+    g.ready = true
+}
+
+priv fn px_of(css: f32, dpr: f32) -> u32 { std.f32.max(1.0, std.f32.floor(css * dpr + 0.5)).to_u32() }
+
+/// Encodes the frame and sends it to the canvas matching `selector`.
+pub fn Gfx.finish<Msg>(mut g: Gfx, wave: Wave, selector: str, mut cmds: web.Cmds<Msg>) {
+    if g.css_w < 2.0 || g.css_h < 2.0 { return }
+    let b = web.GpuBuf.new()
+    b.resize(g.css_w, g.css_h, g.dpr)
+    if !g.ready { g.setup(mut b) }
+    let pw = px_of(g.css_w, g.dpr)
+    let ph = px_of(g.css_h, g.dpr)
+    let tw = std.num.max(1u32, pw / 2u32)
+    let th = std.num.max(1u32, ph / 2u32)
+    if tw != g.tw || th != g.th {
+        let none: Vec<u8> = []
+        b.create_texture_rgba(T_FIELD, tw, th, none.view_of(), true, false)
+        b.create_fbo(F_FIELD, T_FIELD)
+        g.tw = tw
+        g.th = th
+    }
+    let vx = 2.0 * g.scale / g.css_w
+    let vy = 0.0 - 2.0 * g.scale / g.css_h
+    let vz = 2.0 * g.ox / g.css_w - 1.0
+    let vw = 1.0 - 2.0 * g.oy / g.css_h
+    let px = 1.0 / (g.scale * g.dpr)
+
+    let nd = (g.dots.len() / 16u64).to_u32()
+    b.bind_fbo(F_FIELD)
+    b.viewport(0u32, 0u32, tw, th)
+    b.clear_color(0.0, 0.0, 0.0, 0.0)
+    if nd > 0u32 {
+        b.set_blend(web.GPU_BLEND_ADD)
+        b.use_program(P_FIELD)
+        b.uniform_4f("u_view", vx, vy, vz, vw)
+        b.update_buffer(B_DOTS, 0u32, g.dots.view_of())
+        b.bind_attrib_instanced(B_DOTS, 0u32, 4u32, 16u32, 0u32, 1u32)
+        b.draw_arrays_instanced(web.GPU_TRIANGLE_STRIP, 0u32, 4u32, nd)
+    }
+    b.bind_fbo(0u32)
+    b.viewport(0u32, 0u32, pw, ph)
+    if g.scene == SCENE_NONE {
+        b.clear_color(0.0, 0.0, 0.0, 0.0)
+    } else {
+        b.set_blend(web.GPU_BLEND_NONE)
+        b.use_program(P_BACK)
+        b.uniform_4f("u_view", vx, vy, vz, vw)
+        b.uniform_1f("u_scene", g.scene.to_f32())
+        b.uniform_1f("u_time", g.time)
+        b.uniform_1f("u_px", px)
+        b.draw_fullscreen()
+    }
+    b.set_blend(web.GPU_BLEND_ALPHA)
+    let nb = (g.back.len() / 64u64).to_u32()
+    let nf = (g.front.len() / 64u64).to_u32()
+    if nb + nf > 0u32 {
+        if nb > 0u32 { b.update_buffer(B_SHAPE, 0u32, g.back.view_of()) }
+        if nf > 0u32 { b.update_buffer(B_SHAPE, nb * 64u32, g.front.view_of()) }
+    }
+    draw_shapes(mut b, 0u32, nb, vx, vy, vz, vw, px)
+    if nd > 0u32 || wave.on {
+        b.use_program(P_LIQUID)
+        b.bind_texture(0u32, T_FIELD, "u_tex")
+        // Two CSS pixels, so the shine looks the same on every pixel density.
+        b.uniform_2f("u_texel", 2.0 / g.css_w, 2.0 / g.css_h)
+        b.uniform_1f("u_time", g.time)
+        b.uniform_1f("u_shadow", g.shadow)
+        let left = (wave.left * vx + vz + 1.0) * 0.5
+        let right = (wave.right * vx + vz + 1.0) * 0.5
+        b.uniform_4f("u_pool", left, right, if wave.on { 1.0 } else { 0.0 }, 9.0 / g.css_h)
+        if wave.on {
+            let hs: Vec<f32> = Vec.with_capacity<f32>(COLS)
+            for i in 0..COLS { hs.push(((wave.level - wave.h[i]) * vy + vw + 1.0) * 0.5) }
+            b.uniform_1fv("u_wave", hs.view_of())
+        }
+        b.draw_fullscreen()
+        b.bind_texture(0u32, 0u32, "")
+    }
+    draw_shapes(mut b, nb, nf, vx, vy, vz, vw, px)
+    cmds.gpu_owned(selector, b.to_vec())
+}
+
+priv fn draw_shapes(mut b: web.GpuBuf, first: u32, n: u32, vx: f32, vy: f32, vz: f32, vw: f32, px: f32) {
+    if n == 0u32 { return }
+    b.use_program(P_SHAPE)
+    b.uniform_4f("u_view", vx, vy, vz, vw)
+    b.uniform_1f("u_px", px)
+    for i in 0u32..4u32 { b.bind_attrib_instanced(B_SHAPE, i, 4u32, 64u32, first * 64u32 + i * 16u32, 1u32) }
+    b.draw_arrays_instanced(web.GPU_TRIANGLE_STRIP, 0u32, 4u32, n)
+}

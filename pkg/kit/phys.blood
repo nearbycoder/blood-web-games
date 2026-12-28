@@ -1,0 +1,477 @@
+/// Impulse-based rigid bodies: circles and oriented boxes, stacking, friction, bounce.
+/// Same recipe as Box2D-Lite: SAT manifolds, warm-started sequential impulses. Y points down.
+namespace kit
+
+@derive(Copy, Eq)
+pub enum Shape { Circle, Box }
+
+@derive(Copy)
+pub struct Body {
+    pub shape: Shape
+    pub x: f32, pub y: f32, pub a: f32
+    pub vx: f32, pub vy: f32, pub w: f32
+    /// Half extents. A circle keeps its radius in both.
+    pub hw: f32, pub hh: f32
+    pub inv_m: f32, pub inv_i: f32
+    pub mu: f32
+    pub bounce: f32
+    pub drag: f32
+    pub gravity: f32
+    /// Free for the game: what this body is.
+    pub tag: u32
+    /// Free for the game: a timer or health.
+    pub aux: f32
+    /// Strongest contact impulse of the last step.
+    pub hit: f32
+    pub alive: bool
+}
+
+pub fn Body.circle(x: f32, y: f32, r: f32, density: f32) -> Body {
+    let m = 3.14159265 * r * r * density
+    Body {
+        shape: .Circle, x, y, a: 0.0, vx: 0.0, vy: 0.0, w: 0.0, hw: r, hh: r,
+        inv_m: if m > 0.0 { 1.0 / m } else { 0.0 },
+        inv_i: if m > 0.0 { 1.0 / (0.5 * m * r * r) } else { 0.0 },
+        mu: 0.4, bounce: 0.1, drag: 0.05, gravity: 1.0, tag: 0u32, aux: 0.0, hit: 0.0, alive: true,
+    }
+}
+
+/// `density` 0 makes a wall.
+pub fn Body.block(x: f32, y: f32, hw: f32, hh: f32, density: f32) -> Body {
+    let m = 4.0 * hw * hh * density
+    Body {
+        shape: .Box, hw, hh,
+        inv_m: if m > 0.0 { 1.0 / m } else { 0.0 },
+        inv_i: if m > 0.0 { 3.0 / (m * (hw * hw + hh * hh)) } else { 0.0 },
+        mu: 0.6, bounce: 0.0,
+        ..Body.circle(x, y, 1.0, 0.0)
+    }
+}
+
+/// A wall from one point to another, `r` thick on each side.
+pub fn Body.wall(ax: f32, ay: f32, bx: f32, by: f32, r: f32) -> Body {
+    let dx = bx - ax
+    let dy = by - ay
+    let len = std.f32.sqrt(dx * dx + dy * dy)
+    Body { a: std.f32.atan2(dy, dx), ..Body.block((ax + bx) * 0.5, (ay + by) * 0.5, len * 0.5 + r * 0.5, r, 0.0) }
+}
+
+pub fn Body.speed(b: Body) -> f32 { std.f32.sqrt(b.vx * b.vx + b.vy * b.vy) }
+
+@derive(Copy)
+pub struct Point {
+    pub x: f32, pub y: f32
+    pub sep: f32
+    pub key: u32
+    pn: f32, pt: f32
+    mn: f32, mt: f32
+    bias: f32
+}
+
+@derive(Copy)
+pub struct Contact {
+    pub a: u64, pub b: u64
+    /// Unit normal from `a` to `b`.
+    pub nx: f32, pub ny: f32
+    pub n: u32
+    pub p0: Point, pub p1: Point
+    /// True on the first step these two touch.
+    pub fresh: bool
+}
+
+priv fn pt0() -> Point { Point { x: 0.0, y: 0.0, sep: 0.0, key: 0u32, pn: 0.0, pt: 0.0, mn: 0.0, mt: 0.0, bias: 0.0 } }
+
+priv fn no_contact() -> Contact {
+    Contact { a: 0u64, b: 0u64, nx: 0.0, ny: 0.0, n: 0u32, p0: pt0(), p1: pt0(), fresh: true }
+}
+
+pub struct World {
+    pub bodies: Vec<Body>
+    pub contacts: Vec<Contact>
+    pub gx: f32, pub gy: f32
+    pub iters: u32
+}
+
+pub fn World.new(gy: f32) -> World { World { bodies: [], contacts: [], gx: 0.0, gy, iters: 10u32 } }
+
+pub fn World.clear(mut w: World) {
+    w.bodies.clear()
+    w.contacts.clear()
+}
+
+/// Adds a body, reusing a dead slot when there is one, and returns its index.
+pub fn World.add(mut w: World, b: Body) -> u64 {
+    for i in 0..w.bodies.len() {
+        if !w.bodies[i].alive && w.bodies[i].tag == 0u32 {
+            w.bodies[i] = b
+            return i
+        }
+    }
+    w.bodies.push(b)
+    w.bodies.len() - 1u64
+}
+
+pub fn World.kill(mut w: World, i: u64) {
+    w.bodies[i].alive = false
+    w.bodies[i].tag = 0u32
+}
+
+pub fn World.poke(mut w: World, i: u64, ix: f32, iy: f32) {
+    w.bodies[i].vx += ix * w.bodies[i].inv_m
+    w.bodies[i].vy += iy * w.bodies[i].inv_m
+}
+
+/// Pushes dynamic bodies away from a point.
+pub fn World.blast(mut w: World, x: f32, y: f32, r: f32, power: f32) {
+    for i in 0..w.bodies.len() {
+        let b: Body = w.bodies[i]
+        if !b.alive || b.inv_m == 0.0 { continue }
+        let dx = b.x - x
+        let dy = b.y - y
+        let d = std.f32.sqrt(dx * dx + dy * dy)
+        if d > r || d < 0.001 { continue }
+        let k = power * (1.0 - d / r) / d
+        w.poke(i, dx * k, dy * k)
+    }
+}
+
+priv fn circle_circle(a: Body, b: Body) -> Contact {
+    let c = no_contact()
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let rr = a.hw + b.hw
+    let d2 = dx * dx + dy * dy
+    if d2 > rr * rr { return c }
+    let d = std.f32.sqrt(d2)
+    c.nx = if d > 0.0001 { dx / d } else { 0.0 }
+    c.ny = if d > 0.0001 { dy / d } else { 1.0 }
+    c.n = 1u32
+    c.p0.x = a.x + c.nx * a.hw
+    c.p0.y = a.y + c.ny * a.hw
+    c.p0.sep = d - rr
+    c
+}
+
+/// Normal points from the box to the circle.
+priv fn box_circle(a: Body, b: Body) -> Contact {
+    let c = no_contact()
+    let (s, k) = std.f32.sin_cos(a.a)
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let lx = dx * k + dy * s
+    let ly = dy * k - dx * s
+    let qx = clampf(lx, 0.0 - a.hw, a.hw)
+    let qy = clampf(ly, 0.0 - a.hh, a.hh)
+    let nx: f32 = lx - qx
+    let ny: f32 = ly - qy
+    let d2 = nx * nx + ny * ny
+    if d2 > b.hw * b.hw { return c }
+    let sep: f32 = 0.0
+    if d2 > 0.000001 {
+        let d = std.f32.sqrt(d2)
+        nx = nx / d
+        ny = ny / d
+        sep = d - b.hw
+    } else {
+        let ox = a.hw - std.f32.abs(lx)
+        let oy = a.hh - std.f32.abs(ly)
+        if ox < oy {
+            nx = if lx < 0.0 { -1.0 } else { 1.0 }
+            ny = 0.0
+            qx = nx * a.hw
+            sep = 0.0 - ox - b.hw
+        } else {
+            nx = 0.0
+            ny = if ly < 0.0 { -1.0 } else { 1.0 }
+            qy = ny * a.hh
+            sep = 0.0 - oy - b.hw
+        }
+    }
+    c.nx = nx * k - ny * s
+    c.ny = nx * s + ny * k
+    c.n = 1u32
+    c.p0.x = a.x + qx * k - qy * s
+    c.p0.y = a.y + qx * s + qy * k
+    c.p0.sep = sep
+    c
+}
+
+priv fn box_box(a: Body, b: Body) -> Contact {
+    let c = no_contact()
+    let (sa, ca) = std.f32.sin_cos(a.a)
+    let (sb, cb) = std.f32.sin_cos(b.a)
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let best: f32 = -1.0e9
+    let axis: u32 = 0u32
+    let nx: f32 = 0.0
+    let ny: f32 = 0.0
+    for i in 0u32..4u32 {
+        let ux: f32 = if i == 0u32 { ca } else if i == 1u32 { 0.0 - sa } else if i == 2u32 { cb } else { 0.0 - sb }
+        let uy: f32 = if i == 0u32 { sa } else if i == 1u32 { ca } else if i == 2u32 { sb } else { cb }
+        let ra = std.f32.abs(ux * ca + uy * sa) * a.hw + std.f32.abs(uy * ca - ux * sa) * a.hh
+        let rb = std.f32.abs(ux * cb + uy * sb) * b.hw + std.f32.abs(uy * cb - ux * sb) * b.hh
+        let d = ux * dx + uy * dy
+        let sep = std.f32.abs(d) - ra - rb
+        if sep > 0.0 { return c }
+        // Prefer the axis already chosen unless this one is clearly better; keeps stacks calm.
+        if i == 0u32 || sep > best * 0.95 + 0.004 {
+            best = sep
+            axis = i
+            nx = if d < 0.0 { 0.0 - ux } else { ux }
+            ny = if d < 0.0 { 0.0 - uy } else { uy }
+        }
+    }
+    // The reference box owns the separating face; clip the other box's facing edge against it.
+    let ref_a = axis < 2u32
+    let r: Body = if ref_a { a } else { b }
+    let q: Body = if ref_a { b } else { a }
+    let rnx = if ref_a { nx } else { 0.0 - nx }
+    let rny = if ref_a { ny } else { 0.0 - ny }
+    let along_x = axis == 0u32 || axis == 2u32
+    let en = if along_x { r.hw } else { r.hh }
+    let et = if along_x { r.hh } else { r.hw }
+    let tx = 0.0 - rny
+    let ty = rnx
+    let sq = if ref_a { sb } else { sa }
+    let cq = if ref_a { cb } else { ca }
+    let lx = rnx * cq + rny * sq
+    let ly = rny * cq - rnx * sq
+    let fx: f32 = 0.0
+    let fy: f32 = 0.0
+    let ex: f32 = 0.0
+    let ey: f32 = 0.0
+    let face: u32 = 0u32
+    if std.f32.abs(lx) > std.f32.abs(ly) {
+        let sg: f32 = if lx > 0.0 { -1.0 } else { 1.0 }
+        fx = cq * q.hw * sg
+        fy = sq * q.hw * sg
+        ex = 0.0 - sq * q.hh
+        ey = cq * q.hh
+        face = if lx > 0.0 { 0u32 } else { 1u32 }
+    } else {
+        let sg: f32 = if ly > 0.0 { -1.0 } else { 1.0 }
+        fx = 0.0 - sq * q.hh * sg
+        fy = cq * q.hh * sg
+        ex = cq * q.hw
+        ey = sq * q.hw
+        face = if ly > 0.0 { 2u32 } else { 3u32 }
+    }
+    let cx = q.x + fx - r.x
+    let cy = q.y + fy - r.y
+    let t0 = cx * tx + cy * ty
+    let te = ex * tx + ey * ty
+    let lo: f32 = -1.0
+    let hi: f32 = 1.0
+    if std.f32.abs(te) > 0.00001 {
+        let u = (0.0 - et - t0) / te
+        let v = (et - t0) / te
+        lo = std.f32.max(lo, std.f32.min(u, v))
+        hi = std.f32.min(hi, std.f32.max(u, v))
+    }
+    if lo > hi { return c }
+    c.nx = nx
+    c.ny = ny
+    for k in 0u32..2u32 {
+        let e = if k == 0u32 { lo } else { hi }
+        let px = cx + ex * e
+        let py = cy + ey * e
+        let sep = px * rnx + py * rny - en
+        if sep > 0.0 { continue }
+        let p = pt0()
+        p.x = r.x + px - rnx * sep
+        p.y = r.y + py - rny * sep
+        p.sep = sep
+        p.key = axis * 16u32 + face * 2u32 + k + 1u32
+        if c.n == 0u32 { c.p0 = p } else { c.p1 = p }
+        c.n += 1u32
+    }
+    c
+}
+
+pub fn collide(a: Body, b: Body) -> Contact {
+    let ra = if a.shape is .Circle { a.hw } else { std.f32.sqrt(a.hw * a.hw + a.hh * a.hh) }
+    let rb = if b.shape is .Circle { b.hw } else { std.f32.sqrt(b.hw * b.hw + b.hh * b.hh) }
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let rr = ra + rb
+    if dx * dx + dy * dy > rr * rr { return no_contact() }
+    if a.shape is .Circle {
+        if b.shape is .Circle { return circle_circle(a, b) }
+        let c = box_circle(b, a)
+        c.nx = 0.0 - c.nx
+        c.ny = 0.0 - c.ny
+        return c
+    }
+    if b.shape is .Circle { return box_circle(a, b) }
+    box_box(a, b)
+}
+
+priv fn prepare(a: Body, b: Body, c: Contact, mut p: Point, inv_dt: f32) {
+    let rax = p.x - a.x
+    let ray = p.y - a.y
+    let rbx = p.x - b.x
+    let rby = p.y - b.y
+    let rna = rax * c.ny - ray * c.nx
+    let rnb = rbx * c.ny - rby * c.nx
+    let kn = a.inv_m + b.inv_m + a.inv_i * rna * rna + b.inv_i * rnb * rnb
+    p.mn = if kn > 0.0 { 1.0 / kn } else { 0.0 }
+    let tx = 0.0 - c.ny
+    let ty = c.nx
+    let rta = rax * ty - ray * tx
+    let rtb = rbx * ty - rby * tx
+    let kt = a.inv_m + b.inv_m + a.inv_i * rta * rta + b.inv_i * rtb * rtb
+    p.mt = if kt > 0.0 { 1.0 / kt } else { 0.0 }
+    p.bias = 0.0 - 0.2 * inv_dt * std.f32.min(0.0, p.sep + 0.008)
+    let dvx = b.vx - b.w * rby - a.vx + a.w * ray
+    let dvy = b.vy + b.w * rbx - a.vy - a.w * rax
+    let vn = dvx * c.nx + dvy * c.ny
+    let e = std.f32.max(a.bounce, b.bounce)
+    if vn < -1.2 { p.bias = std.f32.max(p.bias, 0.0 - e * vn) }
+}
+
+priv fn push(mut a: Body, mut b: Body, p: Point, ix: f32, iy: f32) {
+    a.vx -= ix * a.inv_m
+    a.vy -= iy * a.inv_m
+    a.w -= a.inv_i * ((p.x - a.x) * iy - (p.y - a.y) * ix)
+    b.vx += ix * b.inv_m
+    b.vy += iy * b.inv_m
+    b.w += b.inv_i * ((p.x - b.x) * iy - (p.y - b.y) * ix)
+}
+
+priv fn solve(mut a: Body, mut b: Body, c: Contact, mut p: Point, mu: f32) {
+    let rax = p.x - a.x
+    let ray = p.y - a.y
+    let rbx = p.x - b.x
+    let rby = p.y - b.y
+    let dvx = b.vx - b.w * rby - a.vx + a.w * ray
+    let dvy = b.vy + b.w * rbx - a.vy - a.w * rax
+    let vn = dvx * c.nx + dvy * c.ny
+    let pn0 = p.pn
+    p.pn = std.f32.max(0.0, pn0 + p.mn * (p.bias - vn))
+    let dn = p.pn - pn0
+    push(mut a, mut b, p, c.nx * dn, c.ny * dn)
+    let ex = b.vx - b.w * rby - a.vx + a.w * ray
+    let ey = b.vy + b.w * rbx - a.vy - a.w * rax
+    let tx = 0.0 - c.ny
+    let ty = c.nx
+    let lim = mu * p.pn
+    let pt0v = p.pt
+    p.pt = clampf(pt0v - p.mt * (ex * tx + ey * ty), 0.0 - lim, lim)
+    let d = p.pt - pt0v
+    push(mut a, mut b, p, tx * d, ty * d)
+}
+
+pub fn World.step(mut w: World, dt: f32) {
+    let n = w.bodies.len()
+    for i in 0..n {
+        let b: Body = w.bodies[i]
+        if !b.alive { continue }
+        b.hit = 0.0
+        if b.inv_m > 0.0 {
+            b.vx += w.gx * b.gravity * dt
+            b.vy += w.gy * b.gravity * dt
+            let k = 1.0 / (1.0 + dt * b.drag)
+            b.vx *= k
+            b.vy *= k
+            b.w *= 1.0 / (1.0 + dt * (b.drag + 0.4))
+        }
+        w.bodies[i] = b
+    }
+
+    let old = std.mem.take(mut w.contacts)
+    let inv_dt = 1.0 / dt
+    for i in 0..n {
+        let a: Body = w.bodies[i]
+        if !a.alive { continue }
+        for j in (i + 1u64)..n {
+            let b: Body = w.bodies[j]
+            if !b.alive || (a.inv_m == 0.0 && b.inv_m == 0.0) { continue }
+            let c = collide(a, b)
+            if c.n == 0u32 { continue }
+            c.a = i
+            c.b = j
+            for k in 0..old.len() {
+                if old[k].a != i || old[k].b != j { continue }
+                c.fresh = false
+                let o: Contact = old[k]
+                if c.p0.key == o.p0.key { c.p0.pn = o.p0.pn; c.p0.pt = o.p0.pt }
+                else if o.n > 1u32 && c.p0.key == o.p1.key { c.p0.pn = o.p1.pn; c.p0.pt = o.p1.pt }
+                if c.n > 1u32 {
+                    if c.p1.key == o.p0.key { c.p1.pn = o.p0.pn; c.p1.pt = o.p0.pt }
+                    else if o.n > 1u32 && c.p1.key == o.p1.key { c.p1.pn = o.p1.pn; c.p1.pt = o.p1.pt }
+                }
+                break
+            }
+            w.contacts.push(c)
+        }
+    }
+
+    for k in 0..w.contacts.len() {
+        let c: Contact = w.contacts[k]
+        let a: Body = w.bodies[c.a]
+        let b: Body = w.bodies[c.b]
+        let p: Point = c.p0
+        prepare(a, b, c, mut p, inv_dt)
+        c.p0 = p
+        if c.n > 1u32 {
+            let q: Point = c.p1
+            prepare(a, b, c, mut q, inv_dt)
+            c.p1 = q
+        }
+        let tx = 0.0 - c.ny
+        let ty = c.nx
+        push(mut a, mut b, c.p0, c.nx * c.p0.pn + tx * c.p0.pt, c.ny * c.p0.pn + ty * c.p0.pt)
+        if c.n > 1u32 {
+            push(mut a, mut b, c.p1, c.nx * c.p1.pn + tx * c.p1.pt, c.ny * c.p1.pn + ty * c.p1.pt)
+        }
+        w.bodies[c.a] = a
+        w.bodies[c.b] = b
+        w.contacts[k] = c
+    }
+
+    for _ in 0u32..w.iters {
+        for k in 0..w.contacts.len() {
+            let c: Contact = w.contacts[k]
+            let a: Body = w.bodies[c.a]
+            let b: Body = w.bodies[c.b]
+            let mu = std.f32.sqrt(a.mu * b.mu)
+            let p: Point = c.p0
+            solve(mut a, mut b, c, mut p, mu)
+            c.p0 = p
+            if c.n > 1u32 {
+                let q: Point = c.p1
+                solve(mut a, mut b, c, mut q, mu)
+                c.p1 = q
+            }
+            w.bodies[c.a] = a
+            w.bodies[c.b] = b
+            w.contacts[k] = c
+        }
+    }
+
+    for k in 0..w.contacts.len() {
+        let c: Contact = w.contacts[k]
+        let imp = c.p0.pn + c.p1.pn
+        w.bodies[c.a].hit = std.f32.max(w.bodies[c.a].hit, imp)
+        w.bodies[c.b].hit = std.f32.max(w.bodies[c.b].hit, imp)
+    }
+
+    for i in 0..n {
+        let b: Body = w.bodies[i]
+        if !b.alive { continue }
+        b.x += b.vx * dt
+        b.y += b.vy * dt
+        b.a += b.w * dt
+        w.bodies[i] = b
+    }
+}
+
+/// Fastest dynamic body, for "has everything settled?" checks.
+pub fn World.max_speed(w: World) -> f32 {
+    let m: f32 = 0.0
+    for i in 0..w.bodies.len() {
+        if w.bodies[i].alive && w.bodies[i].inv_m > 0.0 { m = std.f32.max(m, w.bodies[i].speed()) }
+    }
+    m
+}

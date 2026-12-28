@@ -1,0 +1,14 @@
+/// Builds the static site into `dist/`.
+Package {
+    name: "site"
+    src: "."
+    entry: "site.main"
+    deps: [
+        Dep { name: "web", caps: [] }
+        Dep { name: "web_build", caps: [.Fs, .Stdio] }
+        Dep { name: "arcade", caps: [] }
+    ]
+    // .Env is for std.os.args().
+    caps: [.Fs, .Stdio, .Env]
+    test_caps: []
+}

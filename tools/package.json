@@ -1,0 +1,7 @@
+{
+  "name": "blood-web-games-tools",
+  "private": true,
+  "type": "module",
+  "scripts": { "smoke": "node smoke.mjs", "shots": "node shots.mjs" },
+  "devDependencies": { "playwright-core": "1.56.1" }
+}

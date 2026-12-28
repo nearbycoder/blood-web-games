@@ -1,0 +1,195 @@
+/// Splatter: fling clots at a bone tower and break every vial.
+namespace arcade
+
+priv const GROUND: f32 = 10.6
+priv const SX: f32 = 1.9
+priv const SY: f32 = 8.7
+priv const S_BALL: u32 = 1u32
+priv const S_BONE: u32 = 2u32
+priv const S_VIAL: u32 = 3u32
+
+pub struct Splatter {
+    pub level: u32
+    priv shots: u32
+    priv ax: f32, priv ay: f32
+    priv aim: bool
+    priv wait: f32
+    priv done: f32
+    priv grace: f32
+}
+
+pub fn Splatter.new() -> Splatter { Splatter { level: 0u32, shots: 4u32, ax: 0.0, ay: 0.0, aim: false, wait: 0.0, done: 0.0, grace: 0.0 } }
+
+priv fn plank(mut c: Ctx, x: f32, y: f32, hw: f32, hh: f32) {
+    let _ = c.w.add(kit.Body { tag: S_BONE, mu: 0.7, ..kit.Body.block(x, GROUND - y, hw, hh, 0.8) })
+}
+
+priv fn vial(mut c: Ctx, x: f32, y: f32) {
+    let _ = c.w.add(kit.Body { tag: S_VIAL, mu: 0.7, ..kit.Body.block(x, GROUND - y - 0.5, 0.26, 0.5, 0.7) })
+}
+
+/// Two posts and a lintel, standing at height `y`.
+priv fn gate(mut c: Ctx, x: f32, y: f32, half: f32, tall: f32) {
+    plank(mut c, x - half, y + tall, 0.15, tall)
+    plank(mut c, x + half, y + tall, 0.15, tall)
+    plank(mut c, x, y + tall * 2.0 + 0.14, half + 0.35, 0.14)
+}
+
+priv fn Splatter.build(mut s: Splatter, mut c: Ctx) {
+    c.w.clear()
+    c.f.clear()
+    let _ = c.w.add(kit.Body { mu: 0.8, ..kit.Body.block(5.0, GROUND + 1.0, 60.0, 1.0, 0.0) })
+    let n = s.level % 6u32
+    if n == 0u32 { gate(mut c, 6.9, 0.0, 0.8, 0.8); vial(mut c, 6.9, 0.0); vial(mut c, 6.9, 1.88) }
+    else if n == 1u32 {
+        gate(mut c, 6.9, 0.0, 0.75, 0.75); gate(mut c, 6.9, 1.78, 0.6, 0.65)
+        vial(mut c, 6.9, 0.0); vial(mut c, 6.9, 1.78); vial(mut c, 6.9, 3.36)
+    }
+    else if n == 2u32 {
+        gate(mut c, 5.6, 0.0, 0.6, 0.7); gate(mut c, 8.3, 0.0, 0.6, 1.2)
+        vial(mut c, 5.6, 1.68); vial(mut c, 8.3, 0.0); vial(mut c, 8.3, 2.68)
+    }
+    else if n == 3u32 {
+        plank(mut c, 5.2, 1.3, 0.2, 1.3)
+        plank(mut c, 5.75, 1.3, 0.2, 1.3)
+        vial(mut c, 6.9, 0.0); vial(mut c, 7.6, 0.0); vial(mut c, 8.3, 0.0)
+        gate(mut c, 7.6, 0.0, 1.35, 0.7)
+        vial(mut c, 7.6, 1.68)
+    }
+    else if n == 4u32 {
+        gate(mut c, 6.2, 0.0, 0.62, 0.62); gate(mut c, 7.9, 0.0, 0.62, 0.62); gate(mut c, 7.05, 1.52, 0.8, 0.62)
+        vial(mut c, 6.2, 0.0); vial(mut c, 7.9, 0.0); vial(mut c, 7.05, 1.52); vial(mut c, 7.05, 3.04)
+    }
+    else {
+        plank(mut c, 7.2, 1.6, 0.42, 1.6)
+        plank(mut c, 7.2, 3.34, 1.9, 0.14)
+        vial(mut c, 5.75, 3.48); vial(mut c, 6.7, 3.48); vial(mut c, 7.7, 3.48); vial(mut c, 8.65, 3.48)
+    }
+    // Later laps give fewer clots.
+    s.shots = if s.level < 6u32 { 4u32 } else if s.level < 12u32 { 3u32 } else { 2u32 }
+    s.aim = false
+    s.wait = 0.0
+    s.done = 0.0
+    s.grace = 0.6
+}
+
+pub fn Splatter.start(mut s: Splatter, mut c: Ctx) {
+    c.reset(16.0, 0.3)
+    c.g.scene = kit.SCENE_STEEL
+    s.level = 0u32
+    s.build(mut c)
+}
+
+pub fn Splatter.press(mut s: Splatter, c: Ctx) {
+    s.ax = c.px
+    s.ay = c.py
+    s.aim = s.shots > 0u32 && s.wait <= 0.0
+}
+
+/// Launch velocity for the current pull, capped.
+priv fn Splatter.pull(s: Splatter, c: Ctx) -> (f32, f32) {
+    let dx = s.ax - c.px
+    let dy = s.ay - c.py
+    let d = std.f32.sqrt(dx * dx + dy * dy)
+    if d < 0.05 { return (0.0, 0.0) }
+    let v = std.f32.min(d, 2.6) * 6.6
+    (dx / d * v, dy / d * v)
+}
+
+pub fn Splatter.release(mut s: Splatter, mut c: Ctx) {
+    if !s.aim { return }
+    s.aim = false
+    let (vx, vy) = s.pull(c)
+    if vx * vx + vy * vy < 9.0 { return }
+    let _ = c.w.add(kit.Body { tag: S_BALL, vx, vy, w: 6.0, bounce: 0.25, mu: 0.6, ..kit.Body.circle(SX, SY, 0.4, 2.2) })
+    s.shots -= 1u32
+    s.wait = 0.5
+    c.sfx.play(kit.SFX_DRIP, 0.5, 0.6)
+}
+
+pub fn Splatter.step(mut s: Splatter, mut c: Ctx) {
+    s.wait = std.f32.max(0.0, s.wait - DT)
+    s.grace = std.f32.max(0.0, s.grace - DT)
+    c.w.step(DT)
+    let vials: u32 = 0u32
+    for i in 1u64..c.w.bodies.len() {
+        let b: kit.Body = c.w.bodies[i]
+        if !b.alive { continue }
+        if b.hit > 1.4 { c.wave.kick(b.x, 0.0 - std.f32.min(3.0, b.hit * 0.35)) }
+        if b.hit > 1.4 { c.sfx.play(kit.SFX_THUD, std.f32.min(0.7, b.hit * 0.12), 1.0) }
+        if b.tag == S_VIAL {
+            if s.grace <= 0.0 && (b.hit > 1.15 || b.x > 14.0) {
+                c.w.kill(i)
+                c.f.burst(mut c.rng, b.x, b.y, 0.35, 34u32, b.vx * 0.5, b.vy * 0.5 - 2.0, 6.5, 0.0, 7.0)
+                c.sfx.play(kit.SFX_CLINK, 0.8, c.rng.range(0.9, 1.25))
+                c.sfx.play(kit.SFX_SPLAT, 0.8, c.rng.range(0.9, 1.2))
+                c.score += 10u32
+            } else { vials += 1u32 }
+        }
+        if b.tag == S_BALL {
+            if b.hit > 2.0 && b.aux < 3.0 {
+                c.w.bodies[i].aux += 1.0
+                c.f.burst(mut c.rng, b.x, b.y, 0.3, 9u32, b.vx * 0.2, -1.5, 4.0, 0.0, 4.0)
+                c.sfx.play(kit.SFX_SPLAT, 0.5, 1.3)
+            }
+            if b.x > 16.0 || b.x < -8.0 { c.w.kill(i) }
+        }
+    }
+    c.f.step(mut c.w, DT)
+    if s.done > 0.0 {
+        s.done -= DT
+        if s.done <= 0.0 { s.level += 1u32; s.build(mut c) }
+        return
+    }
+    if vials == 0u32 && !c.over {
+        s.done = 1.6
+        c.score += s.shots * 5u32
+        return
+    }
+    if s.shots == 0u32 && !c.over && s.wait <= 0.0 {
+        s.wait = 0.0
+        c.w.bodies[0].aux += DT
+        if (c.w.bodies[0].aux > 2.0 && c.w.max_speed() < 0.25) || c.w.bodies[0].aux > 7.0 { c.lose("Out of clots") }
+    }
+}
+
+pub fn Splatter.draw(s: Splatter, mut c: Ctx) {
+    c.pool(GROUND + 0.62)
+    let l = c.g.left() - 1.0
+    let r = c.g.right() + 1.0
+    c.g.block((l + r) * 0.5, GROUND + 0.5, (r - l) * 0.5, 0.5, 0.0, 0.0, 0.0, kit.hex(0x7d898eu32), kit.hex(0x7d898eu32).fade(0.0))
+    c.g.block((l + r) * 0.5, GROUND + 0.06, (r - l) * 0.5, 0.06, 0.0, 0.0, 0.0, kit.hex(0xeef3f4u32), kit.hex(0u32).fade(0.0))
+    c.g.block(SX, (SY + GROUND) * 0.5 + 0.1, 0.13, (GROUND - SY) * 0.5, 0.0, 0.08, 0.0, bone(), bone_shade())
+    c.g.block(SX - 0.24, SY + 0.05, 0.36, 0.1, 0.9, 0.1, 0.0, bone(), bone_shade())
+    c.g.block(SX + 0.24, SY + 0.05, 0.36, 0.1, -0.9, 0.1, 0.0, bone(), bone_shade())
+    for i in 1u64..c.w.bodies.len() {
+        let b: kit.Body = c.w.bodies[i]
+        if !b.alive { continue }
+        c.g.glow(b.x, GROUND + 0.05, b.hw + b.hh, ink().fade(0.10))
+        if b.tag == S_BONE { c.g.block(b.x, b.y, b.hw, b.hh, b.a, 0.1, 0.0, bone(), bone_shade()) }
+        else if b.tag == S_BALL { c.g.drop(b.x, b.y, b.hw, b.hw, b.a, kit.hex(0x93061au32), kit.hex(0x2b0006u32)) }
+        else if b.tag == S_VIAL {
+            let (sn, cs) = std.f32.sin_cos(b.a)
+            c.g.block(b.x - sn * 0.1, b.y + cs * 0.1, 0.2, 0.34, b.a, 0.12, 0.0, blood(), deep().fade(0.7))
+            c.g.glass(b.x, b.y + cs * 0.04, 0.26, 0.46, b.a, 0.14)
+            c.g.block(b.x + sn * 0.44, b.y - cs * 0.44, 0.19, 0.09, b.a, 0.04, 0.0, kit.hex(kit.VEIN), kit.hex(0x142250u32))
+        }
+    }
+    c.g.fluid(c.f)
+    c.g.over_liquid()
+    for i in 0u32..s.shots {
+        let n = i.to_f32()
+        let sit = i == 0u32
+        let (vx, vy) = if s.aim { s.pull(c) } else { (0.0f32, 0.0f32) }
+        let x = if sit { SX - vx * 0.055 } else { SX - 0.55 - n * 0.62 + 0.4 }
+        let y = if sit { SY - vy * 0.055 } else { GROUND - 0.27 }
+        let size: f32 = if sit { 0.4 } else { 0.26 }
+        if sit && s.wait > 0.0 { continue }
+        if sit && s.aim {
+            c.g.line(SX - 0.45, SY - 0.2, x, y, 0.06, kit.hex(0x8a2433u32))
+            c.g.line(SX + 0.45, SY - 0.2, x, y, 0.06, kit.hex(0x8a2433u32))
+            if vx * vx + vy * vy > 9.0 { c.trace(SX, SY, vx, vy, 14u32, 0.055) }
+        }
+        c.g.drop(x, y, size, size, 0.0, kit.hex(0x93061au32), kit.hex(0x2b0006u32))
+    }
+}

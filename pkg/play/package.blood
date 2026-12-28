@@ -1,0 +1,10 @@
+/// The one WebAssembly module every page loads. Wraps `arcade` in blood-web's island ABI.
+Package {
+    name: "play"
+    src: "."
+    entry: "play.root"
+    deps: [Dep { name: "web", caps: [] }, Dep { name: "arcade", caps: [] }]
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["bw_*"] }
+}

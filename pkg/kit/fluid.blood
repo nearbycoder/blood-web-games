@@ -1,0 +1,255 @@
+/// Particle liquid by double density relaxation (Clavet, Beaudoin and Poulin, 2005).
+/// Particles push on each other when crowded and pull when sparse, so drops pool, pour and slosh.
+namespace kit
+
+pub struct Fluid {
+    pub x: Vec<f32>, pub y: Vec<f32>
+    pub vx: Vec<f32>, pub vy: Vec<f32>
+    /// 0 blood, 1 plasma.
+    pub kind: Vec<f32>
+    /// Seconds left; negative means forever.
+    pub life: Vec<f32>
+    priv px: Vec<f32>, priv py: Vec<f32>
+    priv dx: Vec<f32>, priv dy: Vec<f32>
+    priv rho: Vec<f32>, priv near: Vec<f32>
+    priv head: Vec<u32>, priv next: Vec<u32>
+    priv pa: Vec<u32>, priv pb: Vec<u32>
+    priv pq: Vec<f32>, priv pux: Vec<f32>, priv puy: Vec<f32>
+    /// Interaction radius. Resting particles sit about 0.45 of it apart.
+    pub h: f32
+    pub gy: f32
+    pub gx: f32
+    /// How strongly neighbours share velocity.
+    pub visc: f32
+    pub bounce: f32
+    pub max: u64
+}
+
+pub fn Fluid.new(h: f32, gy: f32, max: u64) -> Fluid {
+    Fluid {
+        x: [], y: [], vx: [], vy: [], kind: [], life: [],
+        px: [], py: [], dx: [], dy: [], rho: [], near: [],
+        head: [], next: [], pa: [], pb: [], pq: [], pux: [], puy: [],
+        h, gy, gx: 0.0, visc: 0.06, bounce: 0.0, max,
+    }
+}
+
+pub fn Fluid.len(f: Fluid) -> u64 { f.x.len() }
+
+pub fn Fluid.clear(mut f: Fluid) {
+    f.x.clear(); f.y.clear(); f.vx.clear(); f.vy.clear(); f.kind.clear(); f.life.clear()
+}
+
+/// Collision radius of one particle.
+pub fn Fluid.pr(f: Fluid) -> f32 { f.h * 0.2 }
+
+pub fn Fluid.add(mut f: Fluid, x: f32, y: f32, vx: f32, vy: f32, kind: f32, life: f32) {
+    if f.x.len() >= f.max { return }
+    f.x.push(x); f.y.push(y); f.vx.push(vx); f.vy.push(vy); f.kind.push(kind); f.life.push(life)
+}
+
+pub fn Fluid.remove(mut f: Fluid, i: u64) {
+    let last = f.x.len() - 1u64
+    f.x[i] = f.x[last]; f.y[i] = f.y[last]
+    f.vx[i] = f.vx[last]; f.vy[i] = f.vy[last]
+    f.kind[i] = f.kind[last]; f.life[i] = f.life[last]
+    f.x.truncate(last); f.y.truncate(last); f.vx.truncate(last); f.vy.truncate(last)
+    f.kind.truncate(last); f.life.truncate(last)
+}
+
+/// A round splash of `n` particles flung outward on top of `(vx, vy)`.
+pub fn Fluid.burst(mut f: Fluid, mut r: Rng, x: f32, y: f32, radius: f32, n: u32, vx: f32, vy: f32, speed: f32, kind: f32, life: f32) {
+    for _ in 0u32..n {
+        let (s, c) = std.f32.sin_cos(r.unit() * std.f32.TAU)
+        let d = std.f32.sqrt(r.unit())
+        let k = speed * (0.35 + 0.65 * r.unit())
+        let l = if life < 0.0 { life } else { life * (0.6 + 0.4 * r.unit()) }
+        f.add(x + c * d * radius, y + s * d * radius, vx + c * k * d, vy + s * k * d, kind, l)
+    }
+}
+
+priv const NONE: u32 = 0xffff_ffffu32
+priv const GRID: u32 = 1024u32
+
+@overflow(wrap)
+priv fn cell(ix: i32, iy: i32) -> u64 {
+    let h = ix.to_u32() * 73856093u32 ^ iy.to_u32() * 19349663u32
+    ((h ^ (h >> 13u32)) & (GRID - 1u32)).to_u64()
+}
+
+priv fn fill_f(mut v: Vec<f32>, n: u64) {
+    v.clear()
+    for _ in 0..n { v.push(0.0) }
+}
+
+priv fn Fluid.find_pairs(mut f: Fluid) {
+    let n = f.x.len()
+    let inv = 1.0 / f.h
+    f.head.clear()
+    for _ in 0u32..GRID { f.head.push(NONE) }
+    f.next.clear()
+    f.pa.clear(); f.pb.clear(); f.pq.clear(); f.pux.clear(); f.puy.clear()
+    let h2 = f.h * f.h
+    // Each particle looks at those already in the grid, then joins it, so every pair is seen once.
+    for i in 0..n {
+        let xi = f.x[i]
+        let yi = f.y[i]
+        let cx = std.f32.floor(xi * inv).to_i32()
+        let cy = std.f32.floor(yi * inv).to_i32()
+        for oy in 0i32..3i32 {
+            for ox in 0i32..3i32 {
+                let gx = cx + ox - 1i32
+                let gy = cy + oy - 1i32
+                let j = f.head[cell(gx, gy)]
+                while j != NONE {
+                    let k = j.to_u64()
+                    j = f.next[k]
+                    let ddx = f.x[k] - xi
+                    let ddy = f.y[k] - yi
+                    let d2 = ddx * ddx + ddy * ddy
+                    if d2 >= h2 { continue }
+                    // Two far cells can share a bucket; only count the particle in its own cell.
+                    if std.f32.floor(f.x[k] * inv).to_i32() != gx || std.f32.floor(f.y[k] * inv).to_i32() != gy { continue }
+                    let d = std.f32.sqrt(d2)
+                    f.pa.push(i.to_u32())
+                    f.pb.push(k.to_u32())
+                    f.pq.push(1.0 - d * inv)
+                    f.pux.push(if d > 0.00001 { ddx / d } else { 0.0 })
+                    f.puy.push(if d > 0.00001 { ddy / d } else { 1.0 })
+                }
+            }
+        }
+        let c = cell(cx, cy)
+        f.next.push(f.head[c])
+        f.head[c] = i.to_u32()
+    }
+}
+
+/// Advances the liquid and pushes it out of every live body in `w`. Bodies feel the push too.
+pub fn Fluid.step(mut f: Fluid, mut w: World, dt: f32) {
+    let i: u64 = 0u64
+    while i < f.x.len() {
+        if f.life[i] >= 0.0 {
+            f.life[i] -= dt
+            if f.life[i] < 0.0 { f.remove(i); continue }
+        }
+        i += 1u64
+    }
+    let n = f.x.len()
+    if n == 0u64 { return }
+    f.px.clear(); f.py.clear()
+    let vmax = f.h * 0.45 / dt
+    for i in 0..n {
+        let vx = clampf(f.vx[i] + f.gx * dt, 0.0 - vmax, vmax)
+        let vy = clampf(f.vy[i] + f.gy * dt, 0.0 - vmax, vmax)
+        f.vx[i] = vx
+        f.vy[i] = vy
+        f.px.push(f.x[i]); f.py.push(f.y[i])
+        f.x[i] += vx * dt
+        f.y[i] += vy * dt
+    }
+    f.find_pairs()
+    fill_f(mut f.rho, n); fill_f(mut f.near, n); fill_f(mut f.dx, n); fill_f(mut f.dy, n)
+    let m = f.pa.len()
+    for k in 0..m {
+        let a = f.pa[k].to_u64()
+        let b = f.pb[k].to_u64()
+        let q = f.pq[k]
+        let q2 = q * q
+        f.rho[a] += q2
+        f.rho[b] += q2
+        f.near[a] += q2 * q
+        f.near[b] += q2 * q
+        let s = f.visc * q
+        let ex = (f.vx[b] - f.vx[a]) * s
+        let ey = (f.vy[b] - f.vy[a]) * s
+        f.dx[a] += ex; f.dy[a] += ey
+        f.dx[b] -= ex; f.dy[b] -= ey
+    }
+    let t = dt * 120.0
+    let k0 = 0.012 * t * t * f.h
+    let k1 = 0.05 * t * t * f.h
+    for k in 0..m {
+        let a = f.pa[k].to_u64()
+        let b = f.pb[k].to_u64()
+        let q = f.pq[k]
+        // Limit the pull so sheets of liquid break into drops instead of clumping.
+        let p = std.f32.max(-1.2, f.rho[a] + f.rho[b] - 5.0)
+        let d = clampf(q * (k0 * p + k1 * q * (f.near[a] + f.near[b])), -0.1 * f.h, 0.1 * f.h) * 0.5
+        let ux = f.pux[k] * d
+        let uy = f.puy[k] * d
+        f.x[a] -= ux; f.y[a] -= uy
+        f.x[b] += ux; f.y[b] += uy
+    }
+    f.collide_all(mut w, dt)
+    let inv = 1.0 / dt
+    for i in 0..n {
+        f.vx[i] = (f.x[i] - f.px[i]) * inv + f.dx[i]
+        f.vy[i] = (f.y[i] - f.py[i]) * inv + f.dy[i]
+    }
+}
+
+priv fn Fluid.collide_all(mut f: Fluid, mut w: World, dt: f32) {
+    let r = f.pr()
+    let n = f.x.len()
+    // Mass of one particle when it leans on a moving body.
+    let mass = 0.35 * f.h * f.h
+    for bi in 0..w.bodies.len() {
+        let b: Body = w.bodies[bi]
+        if !b.alive { continue }
+        let (s, c) = std.f32.sin_cos(b.a)
+        let round = b.shape is .Circle
+        let ex = if round { b.hw } else { std.f32.abs(c) * b.hw + std.f32.abs(s) * b.hh } + r
+        let ey = if round { b.hw } else { std.f32.abs(s) * b.hw + std.f32.abs(c) * b.hh } + r
+        let ix: f32 = 0.0
+        let iy: f32 = 0.0
+        let iw: f32 = 0.0
+        for i in 0..n {
+            let dx = f.x[i] - b.x
+            let dy = f.y[i] - b.y
+            if std.f32.abs(dx) > ex || std.f32.abs(dy) > ey { continue }
+            let mx: f32 = 0.0
+            let my: f32 = 0.0
+            if round {
+                let d = std.f32.sqrt(dx * dx + dy * dy)
+                let o = b.hw + r - d
+                if o <= 0.0 || d < 0.0001 { continue }
+                mx = dx / d * o
+                my = dy / d * o
+            } else {
+                let lx = dx * c + dy * s
+                let ly = dy * c - dx * s
+                let ox = b.hw + r - std.f32.abs(lx)
+                let oy = b.hh + r - std.f32.abs(ly)
+                if ox <= 0.0 || oy <= 0.0 { continue }
+                if ox < oy {
+                    let g = if lx < 0.0 { 0.0 - ox } else { ox }
+                    mx = g * c
+                    my = g * s
+                } else {
+                    let g = if ly < 0.0 { 0.0 - oy } else { oy }
+                    mx = 0.0 - g * s
+                    my = g * c
+                }
+            }
+            f.x[i] += mx
+            f.y[i] += my
+            if b.inv_m > 0.0 {
+                let jx = 0.0 - mx * mass / dt
+                let jy = 0.0 - my * mass / dt
+                ix += jx
+                iy += jy
+                iw += dx * jy - dy * jx
+            } else {
+                // Walls drag the liquid a little, and a moving wall carries it.
+                f.px[i] += (f.x[i] - f.px[i] - b.vx * dt) * 0.02
+            }
+        }
+        if b.inv_m > 0.0 && (ix != 0.0 || iy != 0.0) {
+            let lim = 2.0 / b.inv_m
+            w.bodies[bi].vx += clampf(ix, 0.0 - lim, lim) * b.inv_m
+            w.bodies[bi].vy += clampf(iy, 0.0 - lim, lim) * b.inv_m
+            w.bodies[bi].w += clampf(iw * b.inv_i, -3.0, 3.0)
+        }
+    }
+}

@@ -1,0 +1,208 @@
+/// Transfusion: draw channels so the blood runs from the bag into the vial.
+namespace arcade
+
+priv const BAG: u32 = 260u32
+priv const NEED: u32 = 140u32
+priv const TAG_VIAL: u32 = 2u32
+priv const TAG_DRAWN: u32 = 3u32
+priv const TAG_SPUR: u32 = 4u32
+pub const POUR_LEVELS: u32 = 8u32
+
+pub struct Pour {
+    pub level: u32
+    priv tap_x: f32
+    priv vx: f32, priv vy: f32
+    priv vw: f32, priv vh: f32
+    priv slide: f32
+    priv ink: f32
+    priv ink_max: f32
+    priv lx: f32, priv ly: f32
+    priv left: u32
+    priv open: bool
+    priv tick: f32
+    priv held: f32
+    priv idle: f32
+    priv filled: u32
+    priv done: f32
+}
+
+pub fn Pour.new() -> Pour {
+    Pour {
+        level: 0u32, tap_x: 2.0, vx: 7.0, vy: 12.0, vw: 1.0, vh: 2.6, slide: 0.0,
+        ink: 0.0, ink_max: 12.0, lx: 0.0, ly: 0.0, left: 0u32, open: false, tick: 0.0, held: 0.0,
+        idle: 0.0, filled: 0u32, done: 0.0,
+    }
+}
+
+priv fn spur(mut c: Ctx, x: f32, y: f32, hw: f32, hh: f32, a: f32, spin: f32) {
+    let _ = c.w.add(kit.Body { tag: TAG_SPUR, a, w: spin, ..kit.Body.block(x, y, hw, hh, 0.0) })
+}
+
+priv fn knob(mut c: Ctx, x: f32, y: f32, r: f32) {
+    let _ = c.w.add(kit.Body { tag: TAG_SPUR, ..kit.Body.circle(x, y, r, 0.0) })
+}
+
+pub fn Pour.start(mut s: Pour, mut c: Ctx) {
+    let kept = s.level
+    c.reset(17.0, 0.34)
+    c.score = kept
+    c.g.scene = kit.SCENE_TILES
+    s.left = BAG
+    s.open = false
+    s.tick = 0.0
+    s.held = 0.0
+    s.idle = 0.0
+    s.filled = 0u32
+    s.done = 0.0
+    s.slide = 0.0
+    s.vw = 1.0
+    s.vh = 2.7
+    s.vy = 12.2
+    s.ink_max = 13.0
+    let n = s.level % POUR_LEVELS
+    if n == 0u32 { s.tap_x = 2.4; s.vx = 7.2 }
+    else if n == 1u32 { s.tap_x = 7.8; s.vx = 2.2; spur(mut c, 5.0, 6.4, 0.22, 2.6, 0.0, 0.0) }
+    else if n == 2u32 { s.tap_x = 5.0; s.vx = 5.0; spur(mut c, 5.0, 5.4, 1.9, 0.2, 0.0, 0.0) }
+    else if n == 3u32 {
+        s.tap_x = 8.2; s.vx = 1.9; s.vy = 8.6
+        spur(mut c, 1.9, 8.95, 1.5, 0.2, 0.0, 0.0)
+        knob(mut c, 5.4, 4.8, 0.75)
+    }
+    else if n == 4u32 {
+        s.tap_x = 1.8; s.vx = 8.1
+        spur(mut c, 5.0, 3.6, 0.2, 2.6, 0.0, 0.0)
+        spur(mut c, 5.0, 11.2, 0.2, 2.2, 0.0, 0.0)
+    }
+    else if n == 5u32 { s.tap_x = 5.0; s.vx = 7.9; spur(mut c, 5.0, 6.2, 1.9, 0.17, 0.0, 2.2) }
+    else if n == 6u32 {
+        s.tap_x = 5.0; s.vx = 5.0; s.vw = 0.78; s.vh = 3.3
+        spur(mut c, 3.7, 6.6, 1.35, 0.17, -0.62, 0.0)
+        spur(mut c, 6.3, 6.6, 1.35, 0.17, 0.62, 0.0)
+        s.ink_max = 10.0
+    }
+    else { s.tap_x = 2.0; s.vx = 6.0; s.slide = 1.0; spur(mut c, 4.2, 5.2, 0.9, 0.2, 0.5, 0.0) }
+    s.ink = s.ink_max
+    let glass = kit.Body { tag: TAG_VIAL, ..kit.Body.block(s.vx, s.vy, s.vw + 0.2, 0.12, 0.0) }
+    let _ = c.w.add(glass)
+    let _ = c.w.add(kit.Body { x: s.vx - s.vw - 0.1, y: s.vy - s.vh * 0.5, hw: 0.1, hh: s.vh * 0.5, ..glass })
+    let _ = c.w.add(kit.Body { x: s.vx + s.vw + 0.1, y: s.vy - s.vh * 0.5, hw: 0.1, hh: s.vh * 0.5, ..glass })
+}
+
+pub fn Pour.press(mut s: Pour, c: Ctx) {
+    s.lx = c.px
+    s.ly = c.py
+}
+
+pub fn Pour.drag(mut s: Pour, mut c: Ctx) {
+    if s.done > 0.0 { return }
+    let dx = c.px - s.lx
+    let dy = c.py - s.ly
+    let d = std.f32.sqrt(dx * dx + dy * dy)
+    if d < 0.22 || s.ink <= 0.0 { return }
+    let k = std.f32.min(1.0, s.ink / d)
+    let ex = s.lx + dx * k
+    let ey = s.ly + dy * k
+    // Long pointer jumps become several short pieces.
+    let n = std.f32.ceil(d * k / 0.8).to_u32()
+    for i in 0u32..n {
+        let a = i.to_f32() / n.to_f32()
+        let b = (i.to_f32() + 1.0) / n.to_f32()
+        let _ = c.w.add(kit.Body { tag: TAG_DRAWN, ..kit.Body.wall(kit.mix(s.lx, ex, a), kit.mix(s.ly, ey, a), kit.mix(s.lx, ex, b), kit.mix(s.ly, ey, b), 0.09) })
+    }
+    s.ink -= d * k
+    s.lx = ex
+    s.ly = ey
+}
+
+pub fn Pour.release(mut s: Pour, c: Ctx) {
+    if s.ink < s.ink_max - 0.3 && !c.over { s.open = true }
+}
+
+pub fn Pour.step(mut s: Pour, mut c: Ctx) {
+    if c.down && !c.over { s.drag(mut c) }
+    if s.slide > 0.0 {
+        let v = 1.5 * std.f32.cos(c.t * 0.9)
+        s.vx += v * DT
+        for i in 0..c.w.bodies.len() {
+            if c.w.bodies[i].tag == TAG_VIAL { c.w.bodies[i].vx = v }
+        }
+    }
+    if s.open && s.left > 0u32 {
+        s.tick -= DT
+        if s.tick <= 0.0 {
+            s.tick += 0.021
+            s.left -= 1u32
+            c.f.add(s.tap_x + c.rng.range(-0.14, 0.14), 1.95, c.rng.range(-0.2, 0.2), 3.0, 0.0, -1.0)
+            if s.left % 9u32 == 0u32 { c.sfx.play(kit.SFX_DRIP, 0.12, c.rng.range(0.8, 1.6)) }
+        }
+    }
+    c.w.step(DT)
+    c.f.step(mut c.w, DT)
+    let _ = c.sink()
+    let n: u32 = 0u32
+    for i in 0..c.f.len() {
+        if std.f32.abs(c.f.x[i] - s.vx) < s.vw && c.f.y[i] > s.vy - s.vh && c.f.y[i] < s.vy { n += 1u32 }
+    }
+    s.filled = n
+    if s.done > 0.0 {
+        s.done -= DT
+        if s.done <= 0.0 {
+            s.level += 1u32
+            s.start(mut c)
+        }
+        return
+    }
+    if c.over { return }
+    s.held = if n >= NEED { s.held + DT } else { 0.0 }
+    if s.held > 0.35 {
+        s.done = 1.5
+        c.score = s.level + 1u32
+        c.sfx.play(kit.SFX_CLINK, 0.8, 1.0)
+        return
+    }
+    if s.left == 0u32 {
+        s.idle += DT
+        if s.idle > 5.0 { c.lose("Not enough blood") }
+    }
+}
+
+pub fn Pour.draw(s: Pour, mut c: Ctx) {
+    c.pool(13.0)
+    let x = s.tap_x
+    // Blood bag, draining as it empties.
+    let share = s.left.to_f32() / BAG.to_f32()
+    c.g.glass(x, 0.55, 0.95, 0.85, 0.0, 0.35)
+    if share > 0.02 {
+        c.g.block(x, 1.32 - 0.72 * share, 0.82, 0.72 * share, 0.0, 0.26, 0.0, blood(), deep().fade(0.6))
+    }
+    c.g.block(x, 0.62, 0.42, 0.3, 0.0, 0.06, 0.0, bone(), bone_shade())
+    c.g.block(x, 0.62, 0.20, 0.06, 0.0, 0.02, 0.0, blood(), blood().fade(0.0))
+    c.g.block(x, 0.62, 0.06, 0.20, 0.0, 0.02, 0.0, blood(), blood().fade(0.0))
+    c.g.block(x, 1.6, 0.2, 0.26, 0.0, 0.06, 0.0, kit.hex(kit.STEEL), kit.hex(0x4c575cu32))
+    if s.open && s.left > 0u32 { c.g.blob(x, 1.95, 0.34, 0.0) }
+
+    c.g.fluid(c.f)
+    c.g.over_liquid()
+    for i in 0..c.w.bodies.len() {
+        let b: kit.Body = c.w.bodies[i]
+        if !b.alive { continue }
+        if b.tag == TAG_DRAWN { c.g.block(b.x, b.y, b.hw + 0.05, 0.11, b.a, 0.11, 0.0, ink(), kit.hex(0x000000u32).fade(0.0)) }
+        else if b.tag == TAG_SPUR {
+            if b.shape is .Circle { c.g.drop(b.x, b.y, b.hw, b.hw, 0.0, bone(), bone_shade()) }
+            else { c.g.block(b.x, b.y, b.hw, b.hh, b.a, 0.17, 0.0, bone(), bone_shade()) }
+        }
+    }
+    c.g.glass(s.vx, s.vy - s.vh * 0.5 + 0.05, s.vw + 0.2, s.vh * 0.5 + 0.1, 0.0, 0.3)
+    c.g.line(s.vx - s.vw - 0.35, s.vy - s.vh, s.vx - s.vw - 0.05, s.vy - s.vh, 0.09, kit.hex(kit.STEEL))
+    c.g.line(s.vx + s.vw + 0.05, s.vy - s.vh, s.vx + s.vw + 0.35, s.vy - s.vh, 0.09, kit.hex(kit.STEEL))
+    // Fill line, turning gold as it is reached.
+    let ok = s.filled >= NEED || s.done > 0.0
+    let mark = s.vy - 3.3 / (2.0 * s.vw)
+    let tint = if ok { kit.hex(kit.PLASMA) } else { ink() }
+    c.g.line(s.vx - s.vw, mark, s.vx - s.vw + 0.45, mark, 0.05, tint)
+    c.g.line(s.vx + s.vw - 0.45, mark, s.vx + s.vw, mark, 0.05, tint)
+    // Ink left to draw with.
+    let k = std.f32.max(0.0, s.ink / s.ink_max)
+    c.g.line(3.0, 13.38, 7.0, 13.38, 0.11, bone().fade(0.28))
+    if k > 0.01 { c.g.line(3.0, 13.38, 3.0 + 4.0 * k, 13.38, 0.11, bone()) }
+}

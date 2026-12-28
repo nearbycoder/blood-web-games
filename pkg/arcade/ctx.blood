@@ -1,0 +1,110 @@
+/// What every game gets: a physics world, a liquid, a pool, a renderer, sound, and the pointer.
+namespace arcade
+
+/// Physics runs at a fixed 120 steps a second whatever the display does.
+pub const DT: f32 = 0.0083333333
+
+pub struct Ctx {
+    pub w: kit.World
+    pub f: kit.Fluid
+    pub wave: kit.Wave
+    pub g: kit.Gfx
+    pub rng: kit.Rng
+    pub sfx: kit.Sfx
+    pub t: f32
+    /// Pointer in world units, and whether it is held.
+    pub px: f32, pub py: f32
+    pub down: bool
+    pub score: u32
+    pub best: u32
+    pub over: bool
+    /// Headline on the game-over card.
+    pub title: str
+}
+
+pub fn Ctx.new(seed: u32) -> Ctx {
+    Ctx {
+        w: kit.World.new(18.0), f: kit.Fluid.new(0.34, 18.0, 700u64), wave: kit.Wave.new(),
+        g: kit.Gfx.new(kit.SCENE_TILES), rng: kit.Rng.new(seed), sfx: kit.Sfx.new(),
+        t: 0.0, px: 5.0, py: 3.0, down: false, score: 0u32, best: 0u32, over: false, title: "",
+    }
+}
+
+/// Clean slate for a new round. The random stream carries on, so rounds differ.
+pub fn Ctx.reset(mut c: Ctx, gravity: f32, h: f32) {
+    c.w.clear()
+    c.w.gy = gravity
+    c.f.clear()
+    c.f.h = h
+    c.f.gy = gravity
+    c.f.gx = 0.0
+    c.wave.calm()
+    c.wave.on = true
+    c.score = 0u32
+    c.over = false
+    c.down = false
+    c.t = 0.0
+}
+
+pub fn Ctx.lose(mut c: Ctx, title: str) {
+    if c.over { return }
+    c.over = true
+    c.title = title.clone()
+    c.sfx.play(kit.SFX_SPLAT, 0.9, 0.6)
+}
+
+/// Stretches the pool across the whole screen with its surface at world `y`.
+pub fn Ctx.pool(mut c: Ctx, y: f32) {
+    c.wave.left = c.g.left()
+    c.wave.right = c.g.right()
+    c.wave.level = y
+}
+
+/// Liquid that falls into the pool sinks, with ripples and drips. Returns how much was lost.
+pub fn Ctx.sink(mut c: Ctx) -> u32 {
+    let n = c.wave.drink(mut c.f, 0.05)
+    if n > 0u32 { c.sfx.play(kit.SFX_DRIP, 0.16, c.rng.range(0.7, 1.5)) }
+    n
+}
+
+/// A wet ceiling: heavy beads of blood hanging from the top edge of the screen.
+pub fn Ctx.ceiling(mut c: Ctx, amount: f32) {
+    let l = c.g.left()
+    let top = c.g.top()
+    let i = std.f32.floor(l / 0.45).to_i32() - 1i32
+    while i.to_f32() * 0.45 < c.g.right() + 0.5 {
+        let k = i.to_f32()
+        let hang = std.f32.sin(k * 1.7) * std.f32.sin(k * 0.61 + 2.0) + 0.25 * std.f32.sin(c.t * 0.8 + k)
+        let r = amount * (0.95 + 0.4 * hang)
+        c.g.blob(k * 0.45, top - 0.05, std.f32.max(0.2, r), 0.0)
+        if hang > 0.35 { c.g.blob(k * 0.45, top + r * 0.35, r * 0.62, 0.0) }
+        i += 1i32
+    }
+}
+
+/// Dotted flight path from `(x, y)` with velocity `(vx, vy)`.
+pub fn Ctx.trace(mut c: Ctx, x: f32, y: f32, vx: f32, vy: f32, n: u32, gap: f32) {
+    let gy = c.w.gy
+    for i in 1u32..=n {
+        let t = i.to_f32() * gap
+        let k = 1.0 - i.to_f32() / (n.to_f32() + 1.0)
+        c.g.disc(x + vx * t, y + vy * t + 0.5 * gy * t * t, 0.05 + 0.06 * k, kit.hex(kit.BLOOD).fade(0.25 + 0.6 * k))
+    }
+}
+
+pub fn blood() -> kit.Rgba { kit.hex(kit.BLOOD) }
+pub fn deep() -> kit.Rgba { kit.hex(kit.BLOOD_DEEP) }
+pub fn ink() -> kit.Rgba { kit.hex(kit.INK) }
+pub fn bone() -> kit.Rgba { kit.hex(kit.BONE) }
+pub fn bone_shade() -> kit.Rgba { kit.hex(kit.BONE_SHADE) }
+
+/// A white blood cell with a lobed nucleus.
+pub fn white_cell(mut g: kit.Gfx, x: f32, y: f32, r: f32, a: f32) {
+    g.drop(x, y, r, r, a, kit.hex(kit.BONE), kit.hex(0xc9a9b4u32))
+    let (s, c) = std.f32.sin_cos(a)
+    let nuc = kit.hex(0x6b4596u32)
+    let dark = kit.hex(0x47296eu32)
+    g.drop(x + c * r * 0.26, y + s * r * 0.26, r * 0.36, r * 0.36, a, nuc, dark)
+    g.drop(x - c * r * 0.24 - s * r * 0.10, y - s * r * 0.24 + c * r * 0.10, r * 0.33, r * 0.33, a, nuc, dark)
+    g.drop(x + s * r * 0.28, y - c * r * 0.28, r * 0.27, r * 0.27, a, nuc, dark)
+}

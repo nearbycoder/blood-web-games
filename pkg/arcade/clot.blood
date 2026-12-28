@@ -1,0 +1,139 @@
+/// Clot: drop cells into the jar. Two of a kind fuse into the next size up.
+namespace arcade
+
+priv const LINE: f32 = 3.3
+priv const TIERS: u32 = 10u32
+
+pub struct Clot {
+    priv x: f32
+    priv held: u32
+    priv next: u32
+    priv wait: f32
+    priv top: u32
+}
+
+pub fn Clot.new() -> Clot { Clot { x: 5.0, held: 0u32, next: 1u32, wait: 0.0, top: 0u32 } }
+
+priv fn clot_r(t: u32) -> f32 { 0.33 + t.to_f32() * 0.165 + t.to_f32() * t.to_f32() * 0.0055 }
+
+pub fn Clot.start(mut s: Clot, mut c: Ctx) {
+    c.reset(20.0, 0.3)
+    c.g.scene = kit.SCENE_TILES
+    let wall = kit.Body { mu: 0.3, ..kit.Body.block(5.0, 12.5, 4.5, 0.25, 0.0) }
+    let _ = c.w.add(wall)
+    let _ = c.w.add(kit.Body { x: 0.65, y: 7.9, hw: 0.2, hh: 4.6, ..wall })
+    let _ = c.w.add(kit.Body { x: 9.35, y: 7.9, hw: 0.2, hh: 4.6, ..wall })
+    s.held = 0u32
+    s.next = 1u32
+    s.wait = 0.0
+    s.top = 0u32
+}
+
+pub fn Clot.release(mut s: Clot, mut c: Ctx) {
+    if s.wait > 0.0 { return }
+    let r = clot_r(s.held)
+    let _ = c.w.add(kit.Body { tag: s.held + 1u32, bounce: 0.12, mu: 0.25, vy: 3.0, a: c.rng.range(0.0, 6.0), ..kit.Body.circle(s.x, 1.7, r, 1.0) })
+    c.sfx.play(kit.SFX_DRIP, 0.3, 1.2 - s.held.to_f32() * 0.08)
+    s.held = s.next
+    s.next = c.rng.below(std.num.min(5u32, 3u32 + s.top / 3u32))
+    s.wait = 0.45
+}
+
+pub fn Clot.step(mut s: Clot, mut c: Ctx) {
+    let r = clot_r(s.held)
+    s.x = kit.ease(s.x, kit.clampf(c.px, 0.9 + r, 9.1 - r), 24.0, DT)
+    s.wait = std.f32.max(0.0, s.wait - DT)
+    c.w.step(DT)
+    for k in 0..c.w.contacts.len() {
+        let hit: kit.Contact = c.w.contacts[k]
+        let a: kit.Body = c.w.bodies[hit.a]
+        let b: kit.Body = c.w.bodies[hit.b]
+        if !a.alive || !b.alive || a.tag == 0u32 || a.tag != b.tag { continue }
+        let t = a.tag
+        let x = (a.x + b.x) * 0.5
+        let y = (a.y + b.y) * 0.5
+        c.w.kill(hit.a)
+        c.w.kill(hit.b)
+        c.score += t * (t + 1u32) / 2u32
+        let nr = clot_r(std.num.min(t, TIERS - 1u32))
+        c.f.burst(mut c.rng, x, y, nr * 0.8, 10u32 + t * 5u32, 0.0, -2.0, 7.0, if t == 1u32 { 1.0 } else { 0.0 }, 1.5)
+        c.sfx.play(kit.SFX_SPLAT, 0.3 + 0.06 * t.to_f32(), 1.6 - 0.1 * t.to_f32())
+        if t < TIERS {
+            s.top = std.num.max(s.top, t)
+            let _ = c.w.add(kit.Body { tag: t + 1u32, bounce: 0.12, mu: 0.25, vx: (a.vx + b.vx) * 0.5, vy: (a.vy + b.vy) * 0.5 - 1.0, a: a.a, w: a.w, ..kit.Body.circle(x, y, nr, 1.0) })
+            c.w.blast(x, y, nr + 1.3, 3.0)
+        } else { c.score += 100u32 }
+    }
+    c.f.step(mut c.w, DT)
+    let _ = c.sink()
+    for i in 3u64..c.w.bodies.len() {
+        let b: kit.Body = c.w.bodies[i]
+        if !b.alive || b.tag == 0u32 { continue }
+        let high = b.y - b.hw < LINE && b.speed() < 1.0
+        c.w.bodies[i].aux = if high { b.aux + DT } else { 0.0 }
+        if c.w.bodies[i].aux > 1.4 { c.lose("The jar clotted") }
+    }
+}
+
+priv fn draw_clot(mut g: kit.Gfx, t: u32, x: f32, y: f32, a: f32) {
+    let r = clot_r(t)
+    let red = blood()
+    let dark = deep()
+    if t == 0u32 { g.drop(x, y, r, r, a, kit.hex(kit.PLASMA), kit.hex(0x9a5f12u32)) }
+    else if t == 1u32 { g.cell(x, y, r, r, a, kit.hex(0xd01226u32), dark) }
+    else if t == 2u32 { g.drop(x, y, r, r, a, kit.hex(0xe88fa5u32), kit.hex(0xa33a5cu32)) }
+    else if t == 3u32 { white_cell(mut g, x, y, r, a) }
+    else if t == 4u32 { g.drop(x, y, r, r, a, kit.hex(0x3b5fb0u32), kit.hex(0x16255cu32)) }
+    else if t == 5u32 { g.cell(x, y, r, r, a, red, kit.hex(0x3d010au32)) }
+    else if t == 6u32 {
+        g.drop(x, y, r, r, a, kit.hex(0xf0c25cu32), kit.hex(0xa8671au32))
+        let (s, c) = std.f32.sin_cos(a)
+        g.cell(x + c * r * 0.2, y + s * r * 0.2, r * 0.45, r * 0.45, a, kit.hex(0xcf7a1cu32), kit.hex(0x7c3f0cu32))
+    }
+    else if t == 7u32 { g.drop(x, y, r, r, a, kit.hex(0x7d52acu32), kit.hex(0x35195cu32)) }
+    else if t == 8u32 { white_cell(mut g, x, y, r, a) }
+    else { g.cell(x, y, r, r, a, kit.hex(0x8d0312u32), kit.hex(0x1f0004u32)) }
+}
+
+pub fn Clot.draw(s: Clot, mut c: Ctx) {
+    c.pool(13.1)
+    let glass = kit.Rgba { r: 0.78, g: 0.86, b: 0.89, a: 0.30 }
+    c.g.block(5.0, 7.9, 4.7, 4.75, 0.0, 0.5, 0.0, glass, glass.fade(0.0))
+    if c.t > 0.3 {
+        let i: f32 = 0.0
+        while i < 14.0 {
+            c.g.block(1.15 + i * 0.593, LINE, 0.16, 0.025, 0.0, 0.02, 0.0, blood().fade(0.45), blood().fade(0.0))
+            i += 1.0
+        }
+    }
+    if !c.over {
+        let r = clot_r(s.held)
+        c.g.block(s.x, 7.2, 0.02, 4.8, 0.0, 0.0, 0.0, blood().fade(0.16), blood().fade(0.0))
+        if s.wait < 0.25 { draw_clot(mut c.g, s.held, s.x, 1.7, 0.4) }
+        c.g.glow(s.x, 1.7, r * 1.7, blood().fade(0.10))
+        c.g.disc(9.05, 1.0, 0.62, bone().fade(0.9))
+        c.g.ring(9.05, 1.0, 0.62, 0.06, bone_shade())
+        let k = 0.42 / clot_r(s.next)
+        // The preview is drawn at a fixed size so it always fits its tray.
+        if s.next == 0u32 { c.g.drop(9.05, 1.0, 0.3, 0.3, 0.0, kit.hex(kit.PLASMA), kit.hex(0x9a5f12u32)) }
+        else if s.next == 1u32 { c.g.cell(9.05, 1.0, 0.36, 0.36, 0.0, kit.hex(0xd01226u32), deep()) }
+        else if s.next == 2u32 { c.g.drop(9.05, 1.0, 0.4, 0.4, 0.0, kit.hex(0xe88fa5u32), kit.hex(0xa33a5cu32)) }
+        else if s.next == 3u32 { white_cell(mut c.g, 9.05, 1.0, 0.42, 0.3) }
+        else if k > 0.0 { c.g.drop(9.05, 1.0, 0.45, 0.45, 0.0, kit.hex(0x3b5fb0u32), kit.hex(0x16255cu32)) }
+    }
+    for i in 3u64..c.w.bodies.len() {
+        let b: kit.Body = c.w.bodies[i]
+        if b.alive && b.tag > 0u32 { draw_clot(mut c.g, b.tag - 1u32, b.x, b.y, b.a) }
+    }
+    c.g.fluid(c.f)
+    c.g.over_liquid()
+    let rim = kit.Rgba { r: 0.50, g: 0.60, b: 0.64, a: 0.75 }
+    let lit = kit.Rgba { r: 0.95, g: 0.98, b: 1.0, a: 0.9 }
+    c.g.line(0.65, 3.3, 0.65, 12.3, 0.14, rim)
+    c.g.line(9.35, 3.3, 9.35, 12.3, 0.14, rim)
+    c.g.line(0.65, 12.45, 9.35, 12.45, 0.17, rim)
+    c.g.line(0.62, 3.5, 0.62, 12.0, 0.04, lit)
+    c.g.line(9.31, 3.5, 9.31, 12.0, 0.04, lit)
+    c.g.line(0.35, 3.25, 0.8, 3.25, 0.13, rim)
+    c.g.line(9.2, 3.25, 9.65, 3.25, 0.13, rim)
+}

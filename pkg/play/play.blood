@@ -1,0 +1,135 @@
+/// `bw_*` exports. The entry name picks the island: `home`, or a game's slug.
+namespace play
+
+
+pub enum Slot {
+    Game(web.IslandHost<arcade.State, arcade.Msg>)
+    Home(web.IslandHost<arcade.Home, arcade.HomeMsg>)
+}
+
+@export("bw_open_entry")
+pub fn bw_open_entry(entry: [u8], state: [u8]) -> u64 {
+    let name = std.text.from_utf8_lossy(entry)
+    if arcade.kind_of(name) is .Some(k) {
+        return std.hot.box_new<Slot>(Slot.Game(web.IslandHost.new<arcade.State, arcade.Msg>(arcade.State.new(k, 1u32))))
+    }
+    let base = std.text.from_utf8_lossy(state)
+    std.hot.box_new<Slot>(Slot.Home(web.IslandHost.new<arcade.Home, arcade.HomeMsg>(arcade.home_new(base))))
+}
+
+@export("bw_open")
+pub fn bw_open(state: [u8]) -> u64 {
+    let none: [u8; 1] = [0u8]
+    bw_open_entry(none, state)
+}
+
+@export("bw_close")
+pub fn bw_close(handle: u64) -> u32 { if std.hot.try_box_drop<Slot>(handle) { 1u32 } else { 0u32 } }
+
+@export("bw_mount")
+pub fn bw_mount(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(slot) = std.hot.try_box_take<Slot>(handle) else { return 0u32 }
+    match move slot {
+        .Game(h) => {
+            let n = h.mount_with(arcade.init, arcade.draw, mut out)
+            let _ = std.hot.try_box_put<Slot>(handle, Slot.Game(move h))
+            n
+        }
+        .Home(h) => {
+            let n = h.mount_with(arcade.home_init, arcade.home_draw, mut out)
+            let _ = std.hot.try_box_put<Slot>(handle, Slot.Home(move h))
+            n
+        }
+    }
+}
+
+@export("bw_resume")
+pub fn bw_resume(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(slot) = std.hot.try_box_take<Slot>(handle) else { return 0u32 }
+    match move slot {
+        .Game(h) => {
+            let n = h.resume_with(arcade.init, arcade.draw, mut out)
+            let _ = std.hot.try_box_put<Slot>(handle, Slot.Game(move h))
+            n
+        }
+        .Home(h) => {
+            let n = h.resume_with(arcade.home_init, arcade.home_draw, mut out)
+            let _ = std.hot.try_box_put<Slot>(handle, Slot.Home(move h))
+            n
+        }
+    }
+}
+
+@export("bw_event")
+pub fn bw_event(handle: u64, slot_id: u32, payload: [u8], mut out: [u8]) -> u32 {
+    let .Some(slot) = std.hot.try_box_take<Slot>(handle) else { return 0u32 }
+    let val = std.text.from_utf8_lossy(payload)
+    match move slot {
+        .Game(h) => {
+            let n = h.dispatch(slot_id, val, arcade.on, arcade.draw, mut out)
+            let _ = std.hot.try_box_put<Slot>(handle, Slot.Game(move h))
+            n
+        }
+        .Home(h) => {
+            let n = h.dispatch(slot_id, val, arcade.home_on, arcade.home_draw, mut out)
+            let _ = std.hot.try_box_put<Slot>(handle, Slot.Home(move h))
+            n
+        }
+    }
+}
+
+@export("bw_notify")
+pub fn bw_notify(handle: u64, kind: u32, req: u32, payload: [u8], mut out: [u8]) -> u32 {
+    let .Some(slot) = std.hot.try_box_take<Slot>(handle) else { return 0u32 }
+    let data = std.text.from_utf8_lossy(payload)
+    match move slot {
+        .Game(h) => {
+            h.cmds.clear()
+            let dirty = arcade.notify(mut h.state, kind, req, data, mut h.cmds)
+            let n = h.settle(dirty, arcade.on, arcade.draw, mut out)
+            let _ = std.hot.try_box_put<Slot>(handle, Slot.Game(move h))
+            n
+        }
+        .Home(h) => {
+            h.cmds.clear()
+            let dirty = arcade.home_notify(mut h.state, kind, req, data, mut h.cmds)
+            let n = h.settle(dirty, arcade.home_on, arcade.home_draw, mut out)
+            let _ = std.hot.try_box_put<Slot>(handle, Slot.Home(move h))
+            n
+        }
+    }
+}
+
+@export("bw_flush")
+pub fn bw_flush(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(slot) = std.hot.try_box_take<Slot>(handle) else { return 0u32 }
+    match move slot {
+        .Game(h) => {
+            let n = h.flush(mut out)
+            let _ = std.hot.try_box_put<Slot>(handle, Slot.Game(move h))
+            n
+        }
+        .Home(h) => {
+            let n = h.flush(mut out)
+            let _ = std.hot.try_box_put<Slot>(handle, Slot.Home(move h))
+            n
+        }
+    }
+}
+
+/// Keeps every export reachable from the build entry.
+@export("bw_root")
+pub fn root(flag: u32) -> u32 {
+    if flag == 0x4257_4f50u32 {
+        let none: [u8; 1] = [0u8]
+        let out: [u8; 64] = [0u8; 64]
+        let h = bw_open(none)
+        let _ = bw_mount(h, mut out)
+        let _ = bw_resume(h, mut out)
+        let _ = bw_event(h, 0u32, none, mut out)
+        let _ = bw_notify(h, 1u32, 1u32, none, mut out)
+        let _ = bw_flush(h, mut out)
+        let _ = bw_close(h)
+    }
+    flag
+}

@@ -1,0 +1,81 @@
+/// Wet little sounds, synthesised at the first tap. No audio files.
+namespace kit
+
+pub const SFX_DRIP: u32 = 1u32
+pub const SFX_SPLAT: u32 = 2u32
+pub const SFX_THUD: u32 = 3u32
+pub const SFX_CLINK: u32 = 4u32
+
+pub struct Sfx {
+    pub muted: bool
+    priv loaded: bool
+    priv voice: u32
+    priv quiet: [f32; 5]
+    priv q: web.AudioBuf
+}
+
+pub fn Sfx.new() -> Sfx { Sfx { muted: false, loaded: false, voice: 0u32, quiet: [0.0f32; 5], q: web.AudioBuf.new() } }
+
+priv const RATE: f32 = 48000.0
+
+/// A falling drop: a short sine that sweeps up in pitch.
+priv fn drip() -> Vec<f32> {
+    let out: Vec<f32> = []
+    let ph: f32 = 0.0
+    for i in 0..7200u64 {
+        let t = i.to_f32() / RATE
+        ph += std.f32.TAU * (300.0 + 900.0 * (1.0 - std.f32.exp(0.0 - t * 26.0))) / RATE
+        let env = std.f32.min(1.0, t * 400.0) * std.f32.exp(0.0 - t * 34.0)
+        out.push(std.f32.sin(ph) * env * 0.5)
+    }
+    out
+}
+
+/// Low, wet noise that closes up as it fades, over a soft thump.
+priv fn splat() -> Vec<f32> {
+    let out: Vec<f32> = []
+    let r = Rng.new(77u32)
+    let a: f32 = 0.0
+    let b: f32 = 0.0
+    for i in 0..13000u64 {
+        let t = i.to_f32() / RATE
+        let k = 0.30 * std.f32.exp(0.0 - t * 13.0) + 0.02
+        a += k * (r.range(-1.0, 1.0) - a)
+        b += k * (a - b)
+        let gurgle = 0.65 + 0.35 * std.f32.sin(std.f32.TAU * t * (34.0 - 50.0 * t))
+        let thump = std.f32.sin(std.f32.TAU * t * (95.0 - 110.0 * t)) * std.f32.exp(0.0 - t * 22.0) * 0.4
+        out.push(clampf((b * 2.4 * gurgle * std.f32.exp(0.0 - t * 11.0) + thump) * std.f32.min(1.0, t * 300.0), -1.0, 1.0))
+    }
+    out
+}
+
+pub fn Sfx.unlock(mut s: Sfx) {
+    s.q.unlock()
+    if s.loaded { return }
+    s.loaded = true
+    let d = drip()
+    s.q.load_pcm_f32(SFX_DRIP, 48000u32, 1u16, d.view_of())
+    let p = splat()
+    s.q.load_pcm_f32(SFX_SPLAT, 48000u32, 1u16, p.view_of())
+    let t = web.synth_tone(112.0, 0.16, 0.7, 30.0)
+    s.q.load_pcm_f32(SFX_THUD, 48000u32, 1u16, t.view_of())
+    let c = web.synth_tone(1870.0, 0.22, 0.28, 24.0)
+    s.q.load_pcm_f32(SFX_CLINK, 48000u32, 1u16, c.view_of())
+}
+
+/// Queues a sound. Repeats of one sound are held to about 18 a second.
+pub fn Sfx.play(mut s: Sfx, id: u32, gain: f32, rate: f32) {
+    if s.muted || !s.loaded || gain < 0.02 { return }
+    let k = id.to_u64()
+    if s.quiet[k] > 0.0 { return }
+    s.quiet[k] = 0.055
+    s.voice = (s.voice + 1u32) % 12u32
+    s.q.play(id, 100u32 + s.voice, clampf(gain, 0.0, 1.0), rate, 0.0, false, 0.0)
+}
+
+pub fn Sfx.flush<Msg>(mut s: Sfx, dt: f32, mut cmds: web.Cmds<Msg>) {
+    for i in 0..5u64 { s.quiet[i] = std.f32.max(0.0, s.quiet[i] - dt) }
+    if s.q.is_empty() { return }
+    cmds.audio_owned(s.q.to_vec())
+    s.q.clear()
+}

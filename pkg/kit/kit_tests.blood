@@ -1,0 +1,94 @@
+/// Physics that games rely on: stacks stand, bounces stay bounded, liquid settles and stays inside.
+namespace kit
+
+priv fn floor_world() -> World {
+    let w = World.new(18.0)
+    let _ = w.add(Body { tag: 9u32, ..Body.block(0.0, 10.5, 20.0, 0.5, 0.0) })
+    w
+}
+
+test "a stack of six boxes stands still" {
+    let w = floor_world()
+    for i in 0..6u64 { let _ = w.add(Body.block(0.0, 9.5 - i.to_f32() * 1.001, 0.5, 0.5, 1.0)) }
+    for _ in 0..1200u64 { w.step(1.0 / 120.0) }
+    assert w.max_speed() < 0.05
+    for i in 0..6u64 {
+        assert std.f32.abs(w.bodies[i + 1u64].x) < 0.05
+        assert std.f32.abs(w.bodies[i + 1u64].y - (9.5 - i.to_f32())) < 0.15
+    }
+}
+
+test "a tilted box lands flat on a face" {
+    let w = floor_world()
+    let k = w.add(Body { a: 0.5, ..Body.block(0.0, 6.0, 0.8, 0.4, 1.0) })
+    for _ in 0..1200u64 { w.step(1.0 / 120.0) }
+    assert std.f32.abs(w.bodies[k].y - 9.6) < 0.05
+    assert std.f32.abs(std.f32.sin(2.0 * w.bodies[k].a)) < 0.05
+}
+
+test "a ball never bounces higher than it fell" {
+    let w = floor_world()
+    let k = w.add(Body { bounce: 0.8, drag: 0.0, ..Body.circle(0.0, 5.0, 0.5, 1.0) })
+    let landed = false
+    let top: f32 = 10.0
+    for _ in 0..600u64 {
+        w.step(1.0 / 120.0)
+        if w.bodies[k].hit > 0.0 { landed = true }
+        if landed { top = std.f32.min(top, w.bodies[k].y) }
+    }
+    assert landed
+    assert top > 5.0
+    assert top < 8.0
+}
+
+test "circle against a box corner separates along the diagonal" {
+    let c = collide(Body.block(0.0, 0.0, 1.0, 1.0, 0.0), Body.circle(1.3, 1.3, 0.5, 1.0))
+    assert c.n == 1u32
+    assert std.f32.abs(c.nx - c.ny) < 0.001
+    assert c.nx > 0.7
+}
+
+test "liquid settles in a tank without leaking or collapsing" {
+    let w = World.new(18.0)
+    let _ = w.add(Body.block(0.0, 5.5, 3.0, 0.5, 0.0))
+    let _ = w.add(Body.block(-2.5, 0.0, 0.5, 6.0, 0.0))
+    let _ = w.add(Body.block(2.5, 0.0, 0.5, 6.0, 0.0))
+    let f = Fluid.new(0.5, 18.0, 400u64)
+    for i in 0..300u64 { f.add(-1.8 + (i % 18u64).to_f32() * 0.2, 4.0 - (i / 18u64).to_f32() * 0.2, 0.0, 0.0, 0.0, -1.0) }
+    for _ in 0..1400u64 { f.step(mut w, 1.0 / 120.0) }
+    assert f.len() == 300u64
+    let top: f32 = 9.0
+    let fast: f32 = 0.0
+    for i in 0..300u64 {
+        assert std.f32.abs(f.x[i]) < 2.1
+        assert f.y[i] < 5.1
+        top = std.f32.min(top, f.y[i])
+        fast = std.f32.max(fast, std.f32.hypot(f.vx[i], f.vy[i]))
+    }
+    let depth = 5.0 - top
+    dbg(depth)
+    dbg(fast)
+    // 300 particles at about 0.45 h apart fill roughly 3 units of a 4 wide tank.
+    assert depth > 1.8
+    assert depth < 5.0
+    assert fast < 1.5
+}
+
+test "the pool swallows drops and calms down" {
+    let w = Wave.new()
+    w.level = 10.0
+    w.left = 0.0
+    w.right = 10.0
+    let f = Fluid.new(0.5, 18.0, 10u64)
+    f.add(5.0, 11.0, 0.0, 8.0, 0.0, -1.0)
+    f.add(5.0, 2.0, 0.0, 0.0, 0.0, -1.0)
+    assert w.drink(mut f, 1.0) == 1u32
+    assert f.len() == 1u64
+    let peak: f32 = 0.0
+    for i in 0..1200u64 {
+        w.step(1.0 / 60.0, 1.0)
+        if i < 60u64 { peak = std.f32.max(peak, std.f32.abs(w.surface(5.0) - 10.0)) }
+    }
+    assert peak > 0.02
+    assert std.f32.abs(w.surface(5.0) - 10.0) < 0.02
+}

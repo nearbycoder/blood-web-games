@@ -1,0 +1,403 @@
+/// The home page: a list of games under a wordmark made of liquid.
+///
+/// The canvas covers the window and ignores the pointer. "BLOOD" is some 600 particles, each on a
+/// spring to its place in a letter, so you can drag through it. Drops fall off into a pool along
+/// the bottom of the window, which sloshes and deepens as you scroll.
+namespace arcade
+
+@derive(Copy, Eq, Show)
+pub enum HomeMsg { Move, Down }
+
+pub struct Home {
+    /// Path the site is served under, such as `/blood-web-games`.
+    pub base: str
+    priv g: kit.Gfx
+    priv f: kit.Fluid
+    priv w: kit.World
+    priv wave: kit.Wave
+    priv rng: kit.Rng
+    // Letter particles: place in the wordmark box (0..1 across, in units of its width), then live state in page pixels.
+    priv hx: Vec<f32>, priv hy: Vec<f32>
+    priv x: Vec<f32>, priv y: Vec<f32>
+    priv vx: Vec<f32>, priv vy: Vec<f32>
+    priv word_x: f32, priv word_y: f32, priv word_w: f32
+    priv scroll: f32
+    priv depth: f32
+    priv px: f32, priv py: f32
+    priv qx: f32, priv qy: f32
+    priv stir: bool
+    /// Beads about to drip: particle index and age, age below zero when free.
+    priv bead: [u64; 5]
+    priv age: [f32; 5]
+    priv t: f32
+    priv calm: bool
+    priv stale: bool
+    priv wet: bool
+}
+
+priv const WORD_UNITS: f32 = 4.24
+priv const H_FRAME: u32 = 1u32
+priv const H_SIZE: u32 = 2u32
+priv const H_WORD: u32 = 3u32
+priv const H_CALM: u32 = 4u32
+priv const H_SCROLL: u32 = 5u32
+
+pub fn home_new(base: str) -> Home {
+    let h = Home {
+        base: base.clone(), g: kit.Gfx.new(kit.SCENE_NONE), f: kit.Fluid.new(20.0, 1500.0, 260u64),
+        w: kit.World.new(0.0), wave: kit.Wave.new(), rng: kit.Rng.new(4021u32),
+        hx: [], hy: [], x: [], y: [], vx: [], vy: [], word_x: 0.0, word_y: 0.0, word_w: 0.0,
+        scroll: 0.0, depth: 0.0, px: -999.0, py: -999.0, qx: -999.0, qy: -999.0, stir: false,
+        bead: [0u64; 5], age: [-1.0f32; 5], t: 0.0, calm: false, stale: true, wet: false,
+    }
+    h.f.visc = 0.03
+    h
+}
+
+priv fn Home.dot(mut h: Home, x: f32, y: f32) {
+    h.hx.push(x / WORD_UNITS)
+    h.hy.push(y / WORD_UNITS)
+}
+
+/// Two rows of particles along a straight stroke.
+priv fn Home.stroke(mut h: Home, ax: f32, ay: f32, bx: f32, by: f32) {
+    let l = std.f32.hypot(bx - ax, by - ay)
+    let n = std.f32.ceil(l / 0.044).to_u32()
+    let ox = (ay - by) / l * 0.036
+    let oy = (bx - ax) / l * 0.036
+    for i in 0u32..=n {
+        let t = i.to_f32() / n.to_f32()
+        let x = kit.mix(ax, bx, t)
+        let y = kit.mix(ay, by, t)
+        h.dot(x + ox, y + oy)
+        h.dot(x - ox, y - oy)
+    }
+}
+
+/// Two rows along part of an ellipse, from angle `a` to `b`.
+priv fn Home.arc(mut h: Home, cx: f32, cy: f32, rx: f32, ry: f32, a: f32, b: f32) {
+    let n = std.f32.ceil(std.f32.abs(b - a) * (rx + ry) * 0.5 / 0.044).to_u32()
+    // The first and last points belong to the strokes an arc joins, or to each other on a full turn.
+    let first: u32 = if b - a > 6.0 { 0u32 } else { 1u32 }
+    for i in first..n {
+        let (s, c) = std.f32.sin_cos(kit.mix(a, b, i.to_f32() / n.to_f32()))
+        h.dot(cx + c * (rx + 0.036), cy + s * (ry + 0.036))
+        h.dot(cx + c * (rx - 0.036), cy + s * (ry - 0.036))
+    }
+}
+
+priv fn Home.letters(mut h: Home) {
+    let q: f32 = std.f32.HALF_PI
+    let m: f32 = 0.12
+    // B
+    h.stroke(m, 0.12, m, 1.12)
+    h.stroke(m, 0.12, m + 0.26, 0.12)
+    h.arc(m + 0.26, 0.355, 0.235, 0.235, 0.0 - q, q)
+    h.stroke(m, 0.59, m + 0.28, 0.59)
+    h.arc(m + 0.28, 0.855, 0.27, 0.265, 0.0 - q, q)
+    h.stroke(m, 1.12, m + 0.28, 1.12)
+    // L
+    let l = m + 0.86
+    h.stroke(l, 0.12, l, 1.12)
+    h.stroke(l, 1.12, l + 0.43, 1.12)
+    // O O
+    h.arc(l + 0.98, 0.62, 0.35, 0.5, 0.0, std.f32.TAU)
+    h.arc(l + 1.94, 0.62, 0.35, 0.5, 0.0, std.f32.TAU)
+    // D
+    let d = l + 2.55
+    h.stroke(d, 0.12, d, 1.12)
+    h.stroke(d, 0.12, d + 0.12, 0.12)
+    h.arc(d + 0.12, 0.62, 0.42, 0.5, 0.0 - q, q)
+    h.stroke(d, 1.12, d + 0.12, 1.12)
+}
+
+priv fn Home.place(mut h: Home) {
+    if h.hx.is_empty() { h.letters() }
+    let fresh = h.x.is_empty()
+    for i in 0..h.hx.len() {
+        let x = h.word_x + h.hx[i] * h.word_w
+        let y = h.word_y + h.hy[i] * h.word_w
+        if fresh {
+            // Start as a pour from above; the springs pull it into letters.
+            h.x.push(if h.calm { x } else { x + h.rng.range(-30.0, 30.0) })
+            h.y.push(if h.calm { y } else { y - h.rng.range(120.0, 520.0) })
+            h.vx.push(0.0)
+            h.vy.push(0.0)
+        }
+    }
+    h.stale = true
+}
+
+pub fn home_init(mut h: Home, mut cmds: web.Cmds<HomeMsg>) {
+    cmds.match_media(H_CALM, "(prefers-reduced-motion: reduce)")
+    cmds.observe_resize(H_SIZE, "#blood")
+    cmds.fonts_ready(H_WORD)
+    cmds.subscribe(H_SCROLL, "scroll")
+    cmds.raf(H_FRAME)
+}
+
+priv fn Home.simulate(mut h: Home, dt: f32) {
+    let mvx = if h.stir { kit.clampf((h.px - h.qx) / dt, -2500.0, 2500.0) } else { 0.0 }
+    let mvy = if h.stir { kit.clampf((h.py - h.qy) / dt, -2500.0, 2500.0) } else { 0.0 }
+    h.qx = h.px
+    h.qy = h.py
+    let reach = kit.clampf(h.word_w * 0.075, 26.0, 84.0)
+    let my = h.py + h.scroll
+    let steps: u32 = 2u32
+    let s = dt / steps.to_f32()
+    for _ in 0u32..steps {
+        for i in 0..h.x.len() {
+            let gx = h.word_x + h.hx[i] * h.word_w
+            let gy = h.word_y + h.hy[i] * h.word_w
+            let breathe = std.f32.sin(h.t * 1.3 + h.hx[i] * 14.0 + h.hy[i] * 5.0) * h.word_w * 0.0022
+            let ax = (gx - h.x[i]) * 62.0 - h.vx[i] * 7.5
+            let ay = (gy + breathe - h.y[i]) * 62.0 - h.vy[i] * 7.5
+            let dx = h.x[i] - h.px
+            let dy = h.y[i] - my
+            let d = std.f32.hypot(dx, dy)
+            if d < reach && d > 0.01 {
+                let k = 1.0 - d / reach
+                ax += mvx * k * 16.0 + dx / d * k * 5200.0
+                ay += mvy * k * 16.0 + dy / d * k * 5200.0
+            }
+            h.vx[i] += ax * s
+            h.vy[i] += ay * s
+            h.x[i] += h.vx[i] * s
+            h.y[i] += h.vy[i] * s
+        }
+    }
+    // Beads swell on the undersides, then let go.
+    let r = h.word_w * 0.021
+    for k in 0u64..5u64 {
+        if h.age[k] < 0.0 {
+            if h.rng.unit() < dt * 0.55 {
+                let i = h.rng.below(h.hx.len().to_u32()).to_u64()
+                if h.hy[i] * WORD_UNITS > 1.05 { h.bead[k] = i; h.age[k] = 0.0 }
+            }
+            continue
+        }
+        h.age[k] += dt * 0.8
+        if h.age[k] >= 1.0 {
+            let i = h.bead[k]
+            for j in 0u32..3u32 { h.f.add(h.x[i], h.y[i] - h.scroll + r * (2.0 + j.to_f32() * 0.7), 0.0, 90.0, 0.0, -1.0) }
+            h.age[k] = -1.0
+        }
+    }
+    let rest = h.g.css_h - 40.0 - h.depth * 70.0
+    h.wave.level = kit.ease(h.wave.level, rest, 5.0, dt)
+    if h.stir && std.f32.abs(h.py - h.wave.surface(h.px)) < 46.0 {
+        h.wave.kick(h.px, kit.clampf(0.0 - mvy * 0.25 + std.f32.abs(mvx) * 0.10, -160.0, 160.0))
+    }
+    h.f.step(mut h.w, std.f32.min(dt, 0.0166))
+    let _ = h.wave.drink(mut h.f, 11.0)
+    // Drops that hit the pool are fast; keep the crown of the splash small.
+    h.wave.step(dt, 42.0)
+    h.stir = false
+}
+
+priv fn Home.paint(mut h: Home, mut cmds: web.Cmds<HomeMsg>) {
+    h.g.scale = 1.0
+    h.g.ox = 0.0
+    h.g.oy = 0.0
+    h.g.time = h.t
+    h.g.shadow = 0.22
+    h.wave.on = true
+    h.wave.left = 0.0
+    h.wave.right = h.g.css_w
+    h.g.begin()
+    let r = h.word_w * 0.0282
+    for i in 0..h.x.len() {
+        let y = h.y[i] - h.scroll
+        if y > -60.0 && y < h.g.css_h + 60.0 { h.g.blob(h.x[i], y, r, 0.0) }
+    }
+    for k in 0u64..5u64 {
+        if h.age[k] < 0.0 { continue }
+        let i = h.bead[k]
+        let a = h.age[k]
+        let y = h.y[i] - h.scroll
+        h.g.blob(h.x[i], y + r * (0.5 + 0.9 * a), r * (0.6 + 0.5 * a), 0.0)
+        h.g.blob(h.x[i], y + r * (0.6 + 1.7 * a * a), r * (0.5 + 0.5 * a), 0.0)
+    }
+    h.g.fluid(h.f)
+    h.g.finish<HomeMsg>(h.wave, "#blood", mut cmds)
+    if !h.wet && !h.x.is_empty() {
+        h.wet = true
+        cmds.set_doc_attr("data-wet", "1")
+    }
+}
+
+pub fn home_notify(mut h: Home, kind: u32, req: u32, payload: str, mut cmds: web.Cmds<HomeMsg>) -> bool {
+    match web.HostEvent.decode(kind, req, payload) {
+        .Frame(_, f) => {
+            cmds.raf(H_FRAME)
+            let dt = kit.clampf(f.dt_ms.to_f32() / 1000.0, 0.001, 0.033)
+            let now = f.scroll_y.to_f32()
+            let moved = now - h.scroll
+            h.scroll = now
+            h.g.dpr = kit.clampf(f.dpr.to_f32(), 1.0, 2.0)
+            if h.g.css_w < 2.0 || h.x.is_empty() { return false }
+            if h.calm {
+                h.wave.level = h.g.css_h - 40.0 - h.depth * 70.0
+                if moved != 0.0 || h.stale { h.paint(mut cmds) }
+                h.stale = false
+                return false
+            }
+            h.t += dt
+            if std.f32.abs(moved) > 0.5 {
+                for i in 0..kit.COLS {
+                    let lean = std.f32.sin(i.to_f32() * 0.33 + h.t * 2.0)
+                    h.wave.v[i] += kit.clampf(moved, -60.0, 60.0) * (0.9 + 1.5 * lean)
+                }
+            }
+            h.simulate(dt)
+            h.paint(mut cmds)
+        }
+        .Resize(_, r) => {
+            h.g.css_w = r.width.to_f32()
+            h.g.css_h = r.height.to_f32()
+            if h.wave.level == 0.0 { h.wave.level = h.g.css_h + 30.0 }
+            // Drops a third of the size on a phone.
+            h.f.h = kit.clampf(h.g.css_w * 0.018, 13.0, 21.0)
+            cmds.measure(H_WORD, "#wordmark")
+            h.stale = true
+        }
+        .FontsReady(_) => cmds.measure(H_WORD, "#wordmark"),
+        .Measure(_, r) => {
+            if r.width > 10.0 {
+                h.word_x = r.left.to_f32()
+                h.word_y = r.top.to_f32() + h.scroll
+                h.word_w = r.width.to_f32()
+                h.place()
+            }
+        }
+        .WindowScroll(e) => { h.depth = (e.top / std.f64.max(1.0, e.scroll_h - e.client_h)).to_f32() }
+        .Media(_, on) => { h.calm = on; h.stale = true }
+        .GpuContextLost(_, lost) => { if lost { h.g.lost(); h.stale = true } }
+        _ => {}
+    }
+    false
+}
+
+pub fn home_on(mut h: Home, move msg: HomeMsg, ev: web.Event, mut _cmds: web.Cmds<HomeMsg>) -> bool {
+    let p = web.PointerEvent.parse(ev.value)
+    let x = p.client_x.to_f32()
+    let y = p.client_y.to_f32()
+    if h.px < -900.0 { h.qx = x; h.qy = y }
+    h.px = x
+    h.py = y
+    h.stir = true
+    if msg is .Down && !h.calm {
+        // A poke bursts the letters around it.
+        let far = std.f32.max(90.0, h.word_w * 0.2)
+        for i in 0..h.x.len() {
+            let dx = h.x[i] - x
+            let dy = h.y[i] - h.scroll - y
+            let d = std.f32.max(1.0, std.f32.hypot(dx, dy))
+            if d < far {
+                let k = (1.0 - d / far) * 1500.0
+                h.vx[i] += dx / d * k
+                h.vy[i] += dy / d * k
+            }
+        }
+    }
+    false
+}
+
+/// Drips along the top edge of a picture. Every card gets its own from `seed`.
+priv fn drip_path(seed: u32) -> str {
+    let r = kit.Rng.new(seed * 7919u32 + 13u32)
+    let _ = r.next()
+    let out = "M0 0H400V9"
+    let x: f32 = 400.0
+    while x > 24.0 {
+        let gap = r.range(10.0, 34.0)
+        let half = r.range(5.5, 9.5)
+        let big = r.below(3u32) == 0u32
+        let len = if big { r.range(44.0, 104.0) } else { r.range(12.0, 34.0) }
+        let a = std.f32.max(0.0, x - gap)
+        let b = std.f32.max(0.0, a - half * 2.0)
+        let m = (a + b) * 0.5
+        let w = (a - b) * 0.5
+        // Along the edge, down one side, round the bulb, back up.
+        out.push("Q${n1((x + a) * 0.5)} 7 ${n1(a + 3.0)} 11Q${n1(a)} 12 ${n1(a - w * 0.25)} ${n1(len * 0.55)}")
+        out.push("C${n1(a + w * 0.1)} ${n1(len * 0.8)} ${n1(m + w)} ${n1(len + w)} ${n1(m)} ${n1(len + w)}")
+        out.push("C${n1(m - w)} ${n1(len + w)} ${n1(b - w * 0.1)} ${n1(len * 0.8)} ${n1(b + w * 0.25)} ${n1(len * 0.55)}")
+        out.push("Q${n1(b)} 12 ${n1(std.f32.max(0.0, b - 3.0))} 11")
+        x = std.f32.max(0.0, b - 3.0)
+    }
+    out.push("L0 9Z")
+    out
+}
+
+/// One decimal place is plenty for a path.
+priv fn n1(v: f32) -> str {
+    let t = std.f32.round(v * 10.0).to_i64()
+    let sign = if t < 0i64 { "-" } else { "" }
+    let u = if t < 0i64 { 0i64 - t } else { t }
+    "$sign${u / 10i64}.${u % 10i64}"
+}
+
+pub fn home_draw(h: Home, mut v: web.View<HomeMsg>) {
+    v.div { v =>
+        v.class("home")
+        v.on_pointer_move(.Move)
+        v.on_pointer_down(.Down)
+        v.canvas { v => v.id("blood"); v.aria_hidden() }
+        v.header { v =>
+            v.class("hero")
+            v.h1 { v =>
+                v.span { v => v.id("wordmark"); v.span { v => v.text("Blood") } }
+                v.span { v => v.class("rest"); v.text(" Web Games") }
+            }
+            v.p { v => v.class("lede"); v.text("Six small physics games full of real liquid. Go on, stick a finger in the logo.") }
+        }
+        v.main_el { v =>
+            v.class("games")
+            let n: u32 = 0u32
+            for k in all() {
+                let i = info(k)
+                n += 1u32
+                let d = drip_path(n)
+                v.a("${h.base}/${i.slug}/") { v =>
+                    v.class("card")
+                    v.div { v =>
+                        v.class("shot")
+                        v.img("${h.base}/shots/${i.slug}.webp", "") { v =>
+                            v.width_attr("960")
+                            v.height_attr("720")
+                            v.attr("loading", if n < 4u32 { "eager" } else { "lazy" })
+                        }
+                        v.svg("0 0 400 120") { v =>
+                            v.class("drips")
+                            v.aria_hidden()
+                            v.attr("preserveAspectRatio", "none")
+                            v.svg_path(d)
+                        }
+                    }
+                    v.h2 { v => v.text(i.name) }
+                    v.p { v => v.text(i.blurb) }
+                }
+            }
+        }
+        v.footer { v =>
+            v.class("foot")
+            v.svg("0 0 1200 60") { v =>
+                v.class("swell")
+                v.aria_hidden()
+                v.attr("preserveAspectRatio", "none")
+                v.svg_path("M0 61V34C90 4 190 2 290 26S470 60 580 40 760 0 880 14 1090 58 1200 34V61Z")
+            }
+            v.p { v =>
+                v.text("Everything here is written in ")
+                v.a("https://github.com/anomalyco/blood") { v => v.text("Blood") }
+                v.text(" with ")
+                v.a("https://github.com/anomalyco/blood-web") { v => v.text("blood-web") }
+                v.text(". The liquid is simulated in WebAssembly and drawn with WebGL2.")
+            }
+            v.p { v =>
+                v.a("https://github.com/nearbycoder/blood-web-games") { v => v.text("Source on GitHub") }
+                v.text(", MIT licensed. Add a game of your own.")
+            }
+        }
+    }
+}

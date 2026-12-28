@@ -1,0 +1,194 @@
+/// Burst: bounce a white cell through a field of blisters and pop every red one.
+namespace arcade
+
+priv const B_RED: u32 = 1u32
+priv const B_BLUE: u32 = 2u32
+priv const B_BALL: u32 = 3u32
+priv const B_WALL: u32 = 4u32
+priv const AIM_X: f32 = 5.0
+priv const AIM_Y: f32 = 1.45
+
+pub struct Burst {
+    pub level: u32
+    priv balls: u32
+    priv reds: u32
+    priv combo: u32
+    priv live: bool
+    priv ball: u64
+    priv ang: f32
+    priv cup: f32
+    priv stuck: f32
+    priv done: f32
+    priv level_y: f32
+}
+
+pub fn Burst.new() -> Burst {
+    Burst { level: 0u32, balls: 0u32, reds: 0u32, combo: 0u32, live: false, ball: 0u64, ang: 1.57, cup: 5.0, stuck: 0.0, done: 0.0, level_y: 12.2 }
+}
+
+priv fn Burst.lay(mut s: Burst, mut c: Ctx) {
+    c.w.clear()
+    let wall = kit.Body { tag: B_WALL, bounce: 0.7, mu: 0.1, ..kit.Body.block(-0.5, 5.0, 0.5, 14.0, 0.0) }
+    let _ = c.w.add(wall)
+    let _ = c.w.add(kit.Body { x: 10.5, ..wall })
+    let spots: Vec<(f32, f32)> = []
+    let n = s.level % 4u32
+    if n == 0u32 {
+        for r in 0u32..6u32 {
+            let odd = r % 2u32 == 1u32
+            for k in 0u32..(if odd { 6u32 } else { 7u32 }) {
+                spots.push(((if odd { 1.65 } else { 0.95 }) + k.to_f32() * 1.35, 3.7 + r.to_f32() * 1.15))
+            }
+        }
+    } else if n == 1u32 {
+        for r in 0u32..3u32 {
+            let rad = 1.1 + r.to_f32() * 1.15
+            let m = 6u32 + r * 5u32
+            for k in 0u32..m {
+                let (sn, cs) = std.f32.sin_cos(k.to_f32() / m.to_f32() * std.f32.TAU + r.to_f32() * 0.3)
+                spots.push((5.0 + cs * rad * 1.22, 6.7 + sn * rad * 0.98))
+            }
+        }
+    } else if n == 2u32 {
+        for r in 0u32..5u32 {
+            for k in 0u32..8u32 {
+                let x = 0.9 + k.to_f32() * 1.17
+                spots.push((x, 3.7 + r.to_f32() * 1.25 + 0.55 * std.f32.sin(x * 1.25 + r.to_f32())))
+            }
+        }
+    } else {
+        for r in 0u32..7u32 {
+            for k in 0u32..=r {
+                spots.push((5.0 + (k.to_f32() - r.to_f32() * 0.5) * 1.3, 3.3 + r.to_f32() * 1.03))
+            }
+        }
+        for k in 0u32..4u32 {
+            spots.push((0.9, 3.4 + k.to_f32() * 1.05))
+            spots.push((9.1, 3.4 + k.to_f32() * 1.05))
+        }
+    }
+    let want = std.num.min(20u32, 12u32 + s.level * 2u32)
+    let left = want
+    s.reds = 0u32
+    let total = spots.len()
+    for i in 0..total {
+        // Picks exactly `want` red ones, spread evenly at random.
+        let red = c.rng.unit() * (total - i).to_f32() < left.to_f32()
+        if red { left -= 1u32; s.reds += 1u32 }
+        let (x, y) = spots[i]
+        let _ = c.w.add(kit.Body { tag: if red { B_RED } else { B_BLUE }, bounce: 0.72, mu: 0.1, ..kit.Body.circle(x, y, 0.29, 0.0) })
+    }
+    s.live = false
+    s.done = 0.0
+}
+
+pub fn Burst.start(mut s: Burst, mut c: Ctx) {
+    c.reset(13.0, 0.3)
+    c.g.scene = kit.SCENE_TILES
+    s.level = 0u32
+    s.balls = 9u32
+    s.level_y = 12.2
+    s.ang = 1.57
+    s.lay(mut c)
+}
+
+pub fn Burst.release(mut s: Burst, mut c: Ctx) {
+    if s.live || s.balls == 0u32 || s.done > 0.0 { return }
+    s.balls -= 1u32
+    s.live = true
+    s.combo = 0u32
+    s.stuck = 0.0
+    let (sn, cs) = std.f32.sin_cos(s.ang)
+    s.ball = c.w.add(kit.Body { tag: B_BALL, vx: cs * 11.0, vy: sn * 11.0, bounce: 0.72, mu: 0.1, drag: 0.0, ..kit.Body.circle(AIM_X + cs * 0.9, AIM_Y + sn * 0.9, 0.24, 1.0) })
+    c.sfx.play(kit.SFX_DRIP, 0.5, 0.7)
+}
+
+pub fn Burst.step(mut s: Burst, mut c: Ctx) {
+    if !c.over {
+        let a = std.f32.atan2(std.f32.max(0.25, c.py - AIM_Y), c.px - AIM_X)
+        s.ang = kit.clampf(a, 0.12, 3.02)
+    }
+    s.cup = 5.0 + 3.7 * std.f32.sin(c.t * 0.85)
+    c.w.step(DT)
+    if s.live {
+        for k in 0..c.w.contacts.len() {
+            let h: kit.Contact = c.w.contacts[k]
+            if h.a != s.ball && h.b != s.ball { continue }
+            let i = if h.a == s.ball { h.b } else { h.a }
+            let p: kit.Body = c.w.bodies[i]
+            if !p.alive || (p.tag != B_RED && p.tag != B_BLUE) { continue }
+            let red = p.tag == B_RED
+            c.w.kill(i)
+            s.combo += 1u32
+            if red { s.reds -= 1u32 }
+            c.score += (if red { 10u32 } else { 2u32 }) * std.num.min(s.combo, 10u32)
+            c.f.burst(mut c.rng, p.x, p.y, 0.24, if red { 15u32 } else { 7u32 }, 0.0, -1.0, 4.5, if red { 0.0 } else { 1.0 }, -1.0)
+            c.sfx.play(kit.SFX_SPLAT, 0.55, 0.9 + 0.09 * std.num.min(s.combo, 12u32).to_f32())
+        }
+        let b: kit.Body = c.w.bodies[s.ball]
+        s.stuck = if b.speed() < 0.5 { s.stuck + DT } else { 0.0 }
+        let caught = b.y > 11.15 && b.y < 11.7 && std.f32.abs(b.x - s.cup) < 0.95 && b.vy > 0.0
+        if caught || b.y > s.level_y || s.stuck > 1.0 {
+            if caught { s.balls += 1u32; c.sfx.play(kit.SFX_CLINK, 0.8, 1.1) }
+            else {
+                c.wave.kick(b.x, -9.0)
+                c.f.burst(mut c.rng, b.x, s.level_y - 0.2, 0.2, 12u32, 0.0, -6.0, 3.0, 0.0, 2.0)
+                c.sfx.play(kit.SFX_SPLAT, 0.6, 0.7)
+            }
+            c.w.kill(s.ball)
+            s.live = false
+        }
+    }
+    c.f.step(mut c.w, DT)
+    let _ = c.sink()
+    if s.done > 0.0 {
+        s.done -= DT
+        if s.done <= 0.0 {
+            s.level += 1u32
+            s.balls += 4u32
+            s.lay(mut c)
+        }
+        return
+    }
+    if s.reds == 0u32 && !s.live && !c.over {
+        s.done = 1.4
+        c.score += 50u32
+        return
+    }
+    if s.balls == 0u32 && !s.live { c.lose("No white cells left") }
+}
+
+pub fn Burst.draw(s: Burst, mut c: Ctx) {
+    c.pool(s.level_y + 0.1)
+    let (sn, cs) = std.f32.sin_cos(s.ang)
+    if !s.live && !c.over && s.balls > 0u32 { c.trace(AIM_X + cs * 0.9, AIM_Y + sn * 0.9, cs * 11.0, sn * 11.0, 12u32, 0.045) }
+    // Side rails, so the bounce edge is visible on wide screens.
+    c.g.block(-0.06, 6.0, 0.06, 7.0, 0.0, 0.06, 0.0, bone(), bone_shade())
+    c.g.block(10.06, 6.0, 0.06, 7.0, 0.0, 0.06, 0.0, bone(), bone_shade())
+    for i in 2u64..c.w.bodies.len() {
+        let b: kit.Body = c.w.bodies[i]
+        if !b.alive { continue }
+        let throb = 1.0 + 0.05 * std.f32.sin(c.t * 3.0 + b.x * 2.0 + b.y)
+        if b.tag == B_RED {
+            c.g.glow(b.x + 0.05, b.y + 0.1, 0.5, ink().fade(0.22))
+            c.g.drop(b.x, b.y, b.hw * throb, b.hw * throb, 0.0, kit.hex(0xd3091fu32), deep())
+        } else if b.tag == B_BLUE {
+            c.g.glow(b.x + 0.05, b.y + 0.1, 0.45, ink().fade(0.16))
+            c.g.drop(b.x, b.y, b.hw * 0.92, b.hw * 0.92, 0.0, kit.hex(0xf2c869u32), kit.hex(0x9a6a1eu32))
+        }
+        else if b.tag == B_BALL { white_cell(mut c.g, b.x, b.y, b.hw + 0.03, b.a) }
+    }
+    c.g.fluid(c.f)
+    c.g.over_liquid()
+    // Syringe.
+    c.g.block(AIM_X + cs * 0.55, AIM_Y + sn * 0.55, 0.42, 0.1, s.ang, 0.04, 0.0, kit.hex(kit.STEEL), kit.hex(0x4c575cu32))
+    c.g.block(AIM_X - cs * 0.25, AIM_Y - sn * 0.25, 0.62, 0.34, s.ang, 0.1, 0.0, bone(), bone_shade())
+    c.g.block(AIM_X - cs * 0.95, AIM_Y - sn * 0.95, 0.08, 0.36, s.ang, 0.06, 0.0, kit.hex(kit.STEEL), kit.hex(0x4c575cu32))
+    if !s.live && s.balls > 0u32 { white_cell(mut c.g, AIM_X, AIM_Y, 0.25, s.ang) }
+    let spare = if s.live { s.balls } else if s.balls > 0u32 { s.balls - 1u32 } else { 0u32 }
+    for i in 0u32..std.num.min(spare, 12u32) { white_cell(mut c.g, 0.45 + i.to_f32() * 0.42 % 2.6, 0.5 + (i / 6u32).to_f32() * 0.45, 0.18, 0.4) }
+    // Catcher.
+    c.g.block(s.cup, 11.75, 0.95, 0.13, 0.0, 0.13, 0.0, bone(), bone_shade())
+    c.g.block(s.cup - 0.95, 11.45, 0.12, 0.36, -0.2, 0.12, 0.0, bone(), bone_shade())
+    c.g.block(s.cup + 0.95, 11.45, 0.12, 0.36, 0.2, 0.12, 0.0, bone(), bone_shade())
+}

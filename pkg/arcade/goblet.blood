@@ -1,0 +1,127 @@
+/// Goblet: catch what drips from the ceiling, and do not slosh it out. Spills raise the flood.
+namespace arcade
+
+priv const CUP_Y: f32 = 9.6
+priv const FULL: u32 = 110u32
+
+pub struct Goblet {
+    priv x: f32
+    priv v: f32
+    priv flood: f32
+    priv drip_x: f32
+    priv drip_t: f32
+    priv drip_len: f32
+    priv gold: bool
+    priv bank: u32
+    priv inside: u32
+    priv sip: f32
+    priv sips: u32
+}
+
+pub fn Goblet.new() -> Goblet {
+    Goblet { x: 5.0, v: 0.0, flood: 12.6, drip_x: 5.0, drip_t: 0.0, drip_len: 1.2, gold: false, bank: 0u32, inside: 0u32, sip: 0.0, sips: 0u32 }
+}
+
+pub fn Goblet.start(mut s: Goblet, mut c: Ctx) {
+    c.reset(15.0, 0.31)
+    c.g.scene = kit.SCENE_TILES
+    let left = kit.Body.wall(-1.32, -2.3, -0.86, 0.0, 0.11)
+    let wall = kit.Body { x: 5.0 + left.x, y: CUP_Y + left.y, ..left }
+    let _ = c.w.add(wall)
+    let _ = c.w.add(kit.Body { x: 5.0 - left.x, a: 0.0 - left.a, ..wall })
+    let _ = c.w.add(kit.Body.block(5.0, CUP_Y + 0.05, 0.98, 0.16, 0.0))
+    s.x = 5.0
+    s.v = 0.0
+    s.flood = 12.6
+    s.drip_x = 5.0
+    s.drip_t = 0.0
+    s.gold = false
+    s.bank = 0u32
+    s.inside = 0u32
+    s.sip = 0.0
+    s.sips = 0u32
+}
+
+pub fn Goblet.step(mut s: Goblet, mut c: Ctx) {
+    let goal = if c.over { s.x } else { kit.clampf(c.px, 1.3, 8.7) }
+    let want = kit.clampf((goal - s.x) * 11.0, -13.0, 13.0)
+    s.v += kit.clampf(want - s.v, -70.0 * DT, 70.0 * DT)
+    s.x += s.v * DT
+    for i in 0u64..3u64 { c.w.bodies[i].vx = s.v }
+    c.w.step(DT)
+    // Take the exact position so the three walls never drift apart.
+    let off = 5.0 - c.w.bodies[2].x
+    let shift = s.x - 5.0 + off
+    for i in 0u64..3u64 { c.w.bodies[i].x += shift }
+    c.f.step(mut c.w, DT)
+
+    if !c.over {
+        s.drip_t += DT
+        s.drip_len = 0.62 + 1.0 * std.f32.exp(0.0 - c.t / 55.0)
+        if s.drip_t >= s.drip_len {
+            s.drip_t = 0.0
+            c.f.burst(mut c.rng, s.drip_x, c.g.top() + 0.5, 0.28, 14u32, 0.0, 1.0, 0.3, if s.gold { 1.0 } else { 0.0 }, -1.0)
+            let reach = std.f32.min(4.2, 1.8 + c.t * 0.05)
+            s.drip_x = kit.clampf(s.drip_x + c.rng.range(0.0 - reach, reach), 1.2, 8.8)
+            s.gold = c.rng.below(7u32) == 0u32
+        }
+    }
+    let lost = c.sink()
+    if !c.over { s.flood -= lost.to_f32() * 0.0085 }
+
+    let n: u32 = 0u32
+    for i in 0..c.f.len() {
+        if std.f32.abs(c.f.x[i] - s.x) < 1.25 && c.f.y[i] > CUP_Y - 2.35 && c.f.y[i] < CUP_Y { n += 1u32 }
+    }
+    if s.sip > 0.0 {
+        // Drain from the top so the level sinks smoothly.
+        s.sip -= DT
+        let best: u64 = 0u64
+        let top: f32 = 99.0
+        for i in 0..c.f.len() {
+            if std.f32.abs(c.f.x[i] - s.x) < 1.2 && c.f.y[i] > CUP_Y - 2.3 && c.f.y[i] < top { top = c.f.y[i]; best = i }
+        }
+        if top < 90.0 {
+            s.bank += if c.f.kind[best] > 0.5 { 5u32 } else { 1u32 }
+            c.f.remove(best)
+            n = if n > 0u32 { n - 1u32 } else { 0u32 }
+        } else { s.sip = 0.0 }
+        s.flood = std.f32.min(12.6, s.flood + 0.55 * DT)
+    } else if n >= FULL && !c.over {
+        s.sip = 1.2
+        s.sips += 1u32
+        c.sfx.play(kit.SFX_CLINK, 0.6, 0.8)
+    }
+    s.inside = n
+    if !c.over { c.score = s.bank + n }
+    if s.flood < CUP_Y + 0.35 { c.lose("You are in over your head") }
+}
+
+pub fn Goblet.draw(s: Goblet, mut c: Ctx) {
+    c.pool(s.flood)
+    c.ceiling(0.62)
+    let k = s.drip_t / s.drip_len
+    let hue: f32 = if s.gold { 1.0 } else { 0.0 }
+    let top = c.g.top()
+    if !c.over { for i in 0u32..4u32 { c.g.blob(s.drip_x, top + 0.2 + i.to_f32() * 0.16 * k, 0.3 + 0.26 * k, hue) } }
+    // Back of the cup, behind the liquid.
+    c.g.block(s.x, CUP_Y - 1.15, 1.12, 1.15, 0.0, 0.3, 0.0, kit.hex(0xd9cdb4u32).fade(0.75), bone_shade().fade(0.0))
+    c.g.fluid(c.f)
+    c.g.over_liquid()
+    let edge = bone()
+    let shade = bone_shade()
+    for i in 0u64..2u64 {
+        let b: kit.Body = c.w.bodies[i]
+        c.g.block(b.x, b.y, b.hw, 0.14, b.a, 0.14, 0.0, edge, shade)
+    }
+    c.g.block(s.x, CUP_Y + 0.12, 1.02, 0.26, 0.0, 0.24, 0.0, edge, shade)
+    c.g.block(s.x, CUP_Y + 0.72, 0.17, 0.5, 0.0, 0.1, 0.0, edge, shade)
+    c.g.drop(s.x, CUP_Y + 0.62, 0.26, 0.2, 0.0, kit.hex(kit.PLASMA), kit.hex(0x8a5510u32))
+    c.g.block(s.x, CUP_Y + 1.26, 0.78, 0.13, 0.0, 0.13, 0.0, edge, shade)
+    // Teeth marks on the rim show how full it is.
+    let share = std.f32.min(1.0, s.inside.to_f32() / FULL.to_f32())
+    for i in 0u32..5u32 {
+        let on = share * 5.0 > i.to_f32() + 0.5
+        c.g.disc(s.x - 0.56 + i.to_f32() * 0.28, CUP_Y + 0.13, 0.07, if on { blood() } else { shade })
+    }
+}
