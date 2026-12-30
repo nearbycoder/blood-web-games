@@ -3,6 +3,9 @@ namespace site
 
 priv const RUNTIME: str = "vendor/blood-web/js"
 
+/// Counts visitors and play clicks on the home page, anonymously. The games do not have it.
+priv const COUNTER: str = "<script referrerpolicy=\"no-referrer\">(async u=>{try{await fetch(u,{referrerPolicy:\"no-referrer\"});await import(u)}catch{}})(\"https://app.bloodhog.com/t.js?k=bhp_uY-bwCwWzu31F7uJxD5gAKI1zYyGdNalBon7TpVIz20\")</script>"
+
 priv struct Urls { css: str, wasm: str, gpu: str, audio: str }
 
 priv fn head(s: web_build.Site, u: Urls, title: str, desc: str, path: str, shot: str) -> web.Head {
@@ -35,7 +38,9 @@ priv fn home_page(s: web_build.Site, u: Urls) -> web.Document {
         arcade.home_draw,
     )
     let h = head(s, u, "Blood Web Games", "Forty small physics games full of real liquid blood, running on WebAssembly and WebGL2. Free and open source.", "/", "og.jpg")
-    web.Document.from_view(move h, v)
+    let d = web.Document.from_view(move h, v)
+    d.body_html = "${d.body_html}\n$COUNTER"
+    d
 }
 
 priv fn game_page(s: web_build.Site, u: Urls, i: arcade.Info) -> web.Document {

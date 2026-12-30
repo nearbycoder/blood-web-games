@@ -444,6 +444,7 @@ pub fn home_draw(h: Home, mut v: web.View<HomeMsg>) {
                 v.text(", MIT licensed. Add a game of your own. ")
                 v.a("https://buymeacoffee.com/nearbycoder") { v => v.attr("target", "_blank"); v.attr("rel", "noopener noreferrer"); v.text("Buy me a coffee") }
             }
+            v.p { v => v.text("No accounts, cookies or player tracking. This website counts visitors, page views and play clicks anonymously.") }
         }
     }
 }

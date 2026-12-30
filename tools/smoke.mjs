@@ -16,6 +16,7 @@ async function visit(path, options = {}) {
   page.on("console", (m) => { if (m.type() === "error") problems.push(m.text()); });
   page.on("pageerror", (e) => problems.push(String(e)));
   page.on("response", (r) => { if (r.status() >= 400) problems.push(`${r.status()} ${r.url()}`); });
+  if (path === "/") await page.route("https://app.bloodhog.com/**", (r) => r.fulfill({ contentType: "text/javascript", headers: { "access-control-allow-origin": "*" }, body: "" }));
   await page.goto(site + path);
   return { page, problems };
 }
