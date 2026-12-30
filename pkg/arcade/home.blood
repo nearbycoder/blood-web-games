@@ -441,7 +441,8 @@ pub fn home_draw(h: Home, mut v: web.View<HomeMsg>) {
             }
             v.p { v =>
                 v.a("https://github.com/nearbycoder/blood-web-games") { v => v.text("Source on GitHub") }
-                v.text(", MIT licensed. Add a game of your own.")
+                v.text(", MIT licensed. Add a game of your own. ")
+                v.a("https://buymeacoffee.com/nearbycoder") { v => v.attr("target", "_blank"); v.attr("rel", "noopener noreferrer"); v.text("Buy me a coffee") }
             }
         }
     }
