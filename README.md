@@ -70,7 +70,7 @@ Every game works with a mouse, a finger, or the keyboard: arrows aim, space acts
 
 ## Run it
 
-You need Blood 0.0.25, plus `clang` and `wasm-ld` for the WebAssembly target.
+You need Blood 0.0.28, plus `clang` and `wasm-ld` for the WebAssembly target.
 
 ```sh
 git clone --recurse-submodules https://github.com/nearbycoder/blood-web-games
