@@ -68,11 +68,20 @@ const checks = {
     const { page, problems } = await open("/clot/");
     await page.waitForTimeout(800);
     for (let i = 0; i < 22 && !(await score(page)); i++) { await page.keyboard.press("Space"); await page.waitForTimeout(620); }
-    const best = await score(page);
-    assert.ok(best > 0, "no cells fused");
+    // Cells can still fuse while Playwright moves to the button. Read the score
+    // on the click itself, before the game handles the restart.
+    const atRestart = await page.evaluateHandle(() => {
+      const snapshot = {};
+      window.addEventListener("click", () => {
+        snapshot.score = Number(document.querySelector(".score").textContent);
+      }, { capture: true, once: true });
+      return snapshot;
+    });
     await page.getByRole("button", { name: "Restart" }).click();
+    const { score: best } = await atRestart.jsonValue();
+    assert.ok(best > 0, "no cells fused");
     await page.waitForFunction(() => document.querySelector(".score").textContent === "0");
-    assert.match(await page.textContent(".best"), new RegExp(`^Best ${best}`));
+    assert.equal(await page.textContent(".best"), `Best ${best}`);
     assert.deepEqual(problems, []);
   },
   async "artery ends when you fall in, and plays again"(open) {
@@ -101,8 +110,12 @@ const checks = {
 for (const g of games) checks[`${g} draws, and plays by touch and by keyboard`] = async (open) => {
   const { page, problems } = await open(`/${g}/`, { hasTouch: true, isMobile: true, viewport: { width: 390, height: 780 } });
   await page.waitForSelector(".hint");
-  await page.waitForTimeout(300);
-  assert.ok(await red(page) > 40, "no blood on screen");
+  // The hint is static HTML. Give the WebGL canvas time to paint its first frame.
+  const deadline = Date.now() + 5000;
+  while (await red(page) <= 40) {
+    assert.ok(Date.now() < deadline, "no blood on screen");
+    await page.waitForTimeout(100);
+  }
   const before = await page.screenshot({ clip: { x: 0, y: 130, width: 390, height: 560 } });
   await page.touchscreen.tap(200, 420);
   await page.waitForSelector(".hint", { state: "detached" });
